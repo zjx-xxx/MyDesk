@@ -1,0 +1,7 @@
+* text=auto
+*.pem text eol=lf
+*.cmd text eol=crlf
+*.png binary
+*.ico binary
+*.apk binary
+*.exe binary

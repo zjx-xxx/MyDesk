@@ -1,0 +1,40 @@
+name: Publish signed MyDesk packages
+on:
+  push:
+    branches: ['publish/v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    if: github.repository == 'zjx-xxx/MyDesk' && github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the signed release
+        run: |
+          set -eu
+          cd release
+          sha256sum --check SHA256SUMS.txt
+          jq -r .payload update.json | base64 -d > index.json
+          jq -r .signature update.json | base64 -d > signature
+          openssl dgst -sha256 -verify ../release-key.pem -signature signature index.json
+          test "publish/v$(jq -r .version index.json)" = "$GITHUB_REF_NAME"
+          test "$(jq -r .project index.json)" = "$GITHUB_REPOSITORY"
+          for file in MyDesk.apk MyDesk.exe; do
+            test "$(sha256sum "$file" | cut -d ' ' -f 1)" = "$(jq -r --arg f "$file" '.sha256[$f]' index.json)"
+          done
+      - name: Publish to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          tag="${GITHUB_REF_NAME#publish/}"
+          source="$(git rev-parse HEAD^)"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$source"
+          gh release create "$tag" --verify-tag --title "小窗 MyDesk $tag" \
+            --notes "Windows 下载 MyDesk.exe，Android 下载 MyDesk.apk。首次使用请在手机上扫描电脑端配对码。两端均需连接同一 Tailscale 账号。详见仓库 README。" \
+            release/MyDesk.exe release/MyDesk.apk release/update.json release/SHA256SUMS.txt

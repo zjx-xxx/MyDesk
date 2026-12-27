@@ -1,0 +1,444 @@
+package net.mywindow.desk;
+
+import android.app.*;
+import android.content.*;
+import android.content.pm.PackageManager;
+import android.graphics.*;
+import android.graphics.drawable.*;
+import android.os.*;
+import android.text.*;
+import android.view.*;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.*;
+import java.util.concurrent.TimeUnit;
+import org.json.*;
+import okhttp3.*;
+import okio.ByteString;
+
+public final class Main extends Activity {
+    private static final int BG=0xff0c151e, PANEL=0xff162533, LINE=0xff2d4354, MINT=0xff65e4c1,
+        WHITE=0xfff1f7fc, DIM=0xffa6bccb, INK=0xff082c28, RED=0xffffb7a8;
+    private static final int FILL=-1, WRAP=-2;
+    private final OkHttpClient client=new OkHttpClient.Builder().pingInterval(15,TimeUnit.SECONDS)
+            .connectTimeout(10,TimeUnit.SECONDS).readTimeout(15,TimeUnit.SECONDS)
+            .followRedirects(false).followSslRedirects(false).build();
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private SharedPreferences prefs;
+    private FrameLayout root;
+    private Button connect, toggle, drag;
+    private Button sharing;
+    private EditText address;
+    private String host="";
+    private Updater updater;
+    private String ticket="", pendingSecret="";
+    private boolean allowInput;
+    private final Runnable shareStatus = new Runnable() {
+        @Override public void run() {
+            if (sharing!=null) {
+                String text=Share.running()?"停止共享":"共享手机";
+                if(!text.contentEquals(sharing.getText())) sharing.setText(text);
+            }
+            handler.postDelayed(this,500);
+        }
+    };
+    private TextView state, error;
+    private EditText secret;
+    private CheckBox remember;
+    private Screen screen;
+    private HorizontalScrollView tools;
+    private WebSocket session;
+    private boolean live, background;
+    private String device;
+    private int quality=1;
+    private AlertDialog typing;
+    private Toast toast;
+    private final Runnable deadline = () -> {if (!live && session!=null) leave("连接超时，请检查两端的 Tailscale");};
+
+    @Override public void onCreate(Bundle b) {
+        super.onCreate(b);
+        prefs=getSharedPreferences("private",MODE_PRIVATE);
+        host=prefs.getString("host","");
+        if(host.isEmpty()) prefs.edit().remove("device").apply();
+        updater=new Updater(this);
+        root=new FrameLayout(this);
+        root.setBackgroundColor(BG);
+        root.setOnApplyWindowInsetsListener((v,i)->{
+            v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),
+                         i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());
+            return i.consumeSystemWindowInsets();
+        });
+        setContentView(root);
+        login("");
+        updater.check();
+        handler.post(shareStatus);
+    }
+
+    int dp(int n) {return Math.round(n*getResources().getDisplayMetrics().density);}
+    private GradientDrawable fill(int color, int radius) {
+        GradientDrawable d=new GradientDrawable();
+        d.setColor(color); d.setCornerRadius(dp(radius)); return d;
+    }
+    private LinearLayout stack(boolean row) {
+        LinearLayout l=new LinearLayout(this);
+        l.setOrientation(row?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
+        if(row) l.setGravity(Gravity.CENTER_VERTICAL);
+        return l;
+    }
+    private TextView label(String text,int size,int color,boolean bold) {
+        TextView t=new TextView(this); t.setText(text); t.setTextSize(size);
+        t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        return t;
+    }
+    private void add(LinearLayout parent,View child,int top) {
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(FILL,WRAP);
+        lp.topMargin=dp(top); parent.addView(child,lp);
+    }
+    private void style(Button button,boolean primary) {
+        button.setTextColor(primary?INK:WHITE);
+        button.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x33445566),
+                fill(primary?MINT:LINE,11),null));
+    }
+    private Button button(String text,boolean primary,Runnable click) {
+        Button b=new Button(this); b.setText(text); b.setAllCaps(false);
+        b.setPadding(dp(13),dp(6),dp(13),dp(6));
+        b.setMinWidth(0); b.setMinimumWidth(0); b.setMinimumHeight(dp(46));
+        b.setMinHeight(dp(46)); b.setTextSize(15); b.setSingleLine();
+        style(b,primary);
+        b.setOnClickListener(v->click.run()); return b;
+    }
+    private Button tool(LinearLayout row,String title,boolean primary,Runnable click) {
+        Button b=button(title,primary,click);
+        b.setTextSize(14); b.setPadding(dp(10),0,dp(10),0);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(WRAP,dp(42));
+        lp.rightMargin=dp(6); row.addView(b,lp); return b;
+    }
+    void note(String message) {
+        if (toast!=null) toast.cancel();
+        toast=Toast.makeText(this,message,Toast.LENGTH_SHORT); toast.show();
+    }
+
+    private void login(String message) {
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        root.removeAllViews();
+        ScrollView scroll=new ScrollView(this);
+        scroll.setFillViewport(true);
+        LinearLayout page=stack(false); page.setGravity(Gravity.CENTER);
+        page.setPadding(dp(22),dp(22),dp(22),dp(22));
+        LinearLayout card=stack(false);
+        card.setBackground(fill(PANEL,24)); card.setPadding(dp(22),dp(24),dp(22),dp(22));
+        LinearLayout.LayoutParams cardParams=new LinearLayout.LayoutParams(FILL,WRAP);
+        page.addView(card,cardParams);
+        page.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+            int w=Math.min(dp(426),r-l-dp(44));
+            if (w>0 && cardParams.width!=w) {cardParams.width=w; card.setLayoutParams(cardParams);}
+        });
+        scroll.addView(page); root.addView(scroll);
+        LinearLayout brand=stack(true);
+        ImageView icon=new ImageView(this); icon.setImageResource(R.drawable.icon);
+        brand.addView(icon,dp(43),dp(43));
+        brand.addView(label("  小窗   /   远程桌面",16,MINT,true));
+        card.addView(brand);
+        add(card,label("电脑与手机互控",25,WHITE,true),22);
+        add(card,label("Tailscale   ·   "+updater.current,14,DIM,false),6);
+        device=Vault.load(prefs);
+        boolean paired=!device.isEmpty();
+        address=new EditText(this);
+        address.setTextSize(14); address.setTextColor(WHITE);address.setHintTextColor(DIM);
+        address.setHint("扫码或填写电脑的 Tailscale 网址");
+        address.setSingleLine();address.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
+        address.setText(host);address.setEnabled(!paired && !Share.running());
+        address.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        add(card,address,8);
+        secret=new EditText(this);
+        secret.setTextSize(16); secret.setSingleLine();
+        secret.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        secret.setHint("输入电脑端的访问密钥");
+        secret.setTextColor(WHITE); secret.setHintTextColor(DIM);
+        secret.setBackground(fill(BG,10)); secret.setPadding(dp(14),dp(15),dp(14),dp(15));
+        secret.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        secret.setOnEditorActionListener((v,id,e)->{authenticate();return true;});
+        remember=new CheckBox(this); remember.setText("在此设备记住 30 天");
+        remember.setTextColor(WHITE); remember.setTextSize(14);
+        if (!paired) {
+            add(card,secret,22); add(card,remember,7);
+            add(card,button("扫码配对",true,this::requestScan),10);
+        } else add(card,label("已保存本机配对凭据",15,MINT,false),24);
+        connect=button("控制电脑",paired,this::authenticate);
+        add(card,connect,10);
+        sharing=button(Share.running()?"停止共享":"共享手机",false,this::askShare);
+        add(card,sharing,10);
+        if(paired) add(card,button("清除配对",false,()->{
+            if(Share.running()) stopService(new Intent(this,Share.class));
+            prefs.edit().remove("device").remove("host").apply();host="";login("已清除本机凭据");
+        }),10);
+        error=label(message,14,RED,false); add(card,error,12);
+        add(card,label("使用同一 Tailscale 账号。首次共享请先输入电脑密钥，或扫码连接后从工具栏点「共享手机」。",13,DIM,false),6);
+        Button update=button("检查更新",false,()->{
+            if(session!=null || Share.running()) {note("请先断开连接再更新");return;}
+            updater.click();
+        });
+        add(card,update,10);
+        updater.bind(update);
+    }
+
+    private boolean selectHost(String input) {
+        String value=input.trim().toLowerCase(java.util.Locale.ROOT)
+                .replaceFirst("^https://","").replaceFirst("/$","");
+        if(!value.endsWith(":9443")) value+=":9443";
+        if(!value.matches("[a-z0-9][a-z0-9-]{0,62}\\.[a-z0-9][a-z0-9-]{0,62}\\.ts\\.net:9443")){
+            note("请扫码或输入电脑面板上的完整 HTTPS 网址");return false;
+        }
+        if(!value.equals(host) && (live || Share.running() || !device.isEmpty())){
+            note("切换电脑前请先断开连接并清除配对");return false;
+        }
+        host=value;
+        address.setText(host);
+        prefs.edit().putString("host",value).apply();
+        return true;
+    }
+
+    private void askShare() {
+        if(Share.running()) {
+            stopService(new Intent(this,Share.class));
+            return;
+        }
+        if(session!=null && !live) return;
+        if(!live && !selectHost(address.getText().toString())) return;
+        if(error!=null) error.setText("");
+        if(ticket.isEmpty() && Vault.load(prefs).isEmpty() && secret.getText().toString().trim().isEmpty()) {
+            note("请先输入电脑密钥，或扫码连接电脑");
+            return;
+        }
+        boolean ready=Touch.available();
+        new AlertDialog.Builder(this).setTitle("共享手机给 "+host.split("\\.")[0])
+            .setMessage("电脑将看到手机画面，包括通知和私人内容。可在小窗或通知栏停止。远程操作请选择「整个屏幕」。\n\n"+
+                (ready?"选择允许操作后，本次共享还可接受电脑的点击、滑动和系统导航。":
+                "如需电脑操作手机，请到系统无障碍设置开启「小窗 · 远程触控」，返回后再次选择共享。仅看屏幕无需开启。"))
+            .setNegativeButton("取消",null)
+            .setNeutralButton("仅看屏幕",(d,w)->prepare(false))
+            .setPositiveButton(ready?"允许操作":"无障碍设置",(d,w)->{
+                if(ready) prepare(true);
+                else try {startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS));}
+                     catch(ActivityNotFoundException e){note("请在系统设置中打开无障碍设置");}
+            }).show();
+    }
+
+    private void prepare(boolean gestures) {
+        allowInput=gestures;
+        if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                !=PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},3);
+        } else requestProjection();
+    }
+
+    private void requestProjection() {
+        android.media.projection.MediaProjectionManager manager=getSystemService(android.media.projection.MediaProjectionManager.class);
+        pendingSecret=Vault.load(prefs);
+        if (pendingSecret.isEmpty()) pendingSecret=secret.getText().toString().trim();
+        secret.setText("");
+        Intent capture=Build.VERSION.SDK_INT>=34?manager.createScreenCaptureIntent(
+            android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay()):manager.createScreenCaptureIntent();
+        startActivityForResult(capture,4);
+    }
+
+    private void requestScan() {
+        if(session!=null) return;
+        if(checkSelfPermission(android.Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{android.Manifest.permission.CAMERA},2);
+        else startActivityForResult(new Intent(this,Scan.class),1);
+    }
+    @Override public void onRequestPermissionsResult(int code,String[] p,int[] grants) {
+        super.onRequestPermissionsResult(code,p,grants);
+        if(code==3) {requestProjection();return;}
+        if (code==2 && grants.length>0 && grants[0]==PackageManager.PERMISSION_GRANTED) requestScan();
+        else error.setText("未开启相机权限，可直接输入密钥");
+    }
+    @Override protected void onActivityResult(int code,int result,Intent data) {
+        super.onActivityResult(code,result,data);
+        if(code==4) {
+            if(result==RESULT_OK && data!=null && !Share.running()) {
+                Intent start=new Intent(this,Share.class).putExtra("permission",data).putExtra("host",host)
+                    .putExtra("secret",pendingSecret).putExtra("ticket",ticket).putExtra("gestures",allowInput);
+                try {startForegroundService(start);}
+                catch(RuntimeException e) {note("系统未允许共享，请回到小窗重试");}
+            }
+            pendingSecret="";
+            return;
+        }
+        if(code==1 && result==RESULT_OK && data!=null) {
+            String link=data.getStringExtra("qr");
+            if(link!=null && link.matches("https://[a-zA-Z0-9.-]+:9443/#[A-Za-z0-9_-]{32}")
+                    && selectHost(link.substring(0,link.indexOf("/#"))))
+                connect(link.substring(link.indexOf('#')+1));
+            else error.setText("请扫描本机的配对码，安装码仅用于下载");
+        }
+    }
+    private void authenticate() {
+        if(!selectHost(address.getText().toString())) return;
+        String key=device.isEmpty()?secret.getText().toString().trim():device;
+        if(key.isEmpty()) {error.setText("请输入访问密钥，或选择扫码配对");return;}
+        connect(key);
+    }
+    private static String json(Object... kv) {
+        JSONObject obj=new JSONObject();
+        try {for(int i=0;i<kv.length;i+=2) obj.put((String)kv[i],kv[i+1]);}
+        catch(JSONException e){throw new IllegalArgumentException(e);}
+        return obj.toString();
+    }
+    void send(Object... kv) {if(session!=null && live) session.send(json(kv));}
+
+    private void connect(String key) {
+        if(session!=null) return;
+        ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);
+        connect.setEnabled(false); connect.setText("正在连接…"); error.setText("");
+        secret.setText("");
+        final boolean save=remember.isChecked();
+        address.setEnabled(false);
+        Request request=new Request.Builder().url("wss://"+host+"/session")
+            .header("Origin","https://"+host).build();
+        handler.postDelayed(deadline,15000);
+        session=client.newWebSocket(request,new WebSocketListener(){
+            @Override public void onOpen(WebSocket ws,Response response) {
+                ws.send(json("secret",key,"remember",save));
+            }
+            @Override public void onMessage(WebSocket ws,String message) {
+                handler.post(()->{
+                    if(session!=ws) return;
+                    try {
+                        JSONObject o=new JSONObject(message);
+                        if(o.optBoolean("ok")) {
+                            ticket=o.optString("share","");
+                            handler.removeCallbacks(deadline);
+                            String token=o.optString("token","");
+                            if (!token.isEmpty()) {
+                                try { Vault.save(prefs,token); }
+                                catch (Exception e) {note("设备未能保存配对凭据");}
+                            }
+                            live=true; desktop();
+                            if(background) send("op","pause","value",true);
+                        } else if (o.optBoolean("locked") && live) {
+                            control(false); screen.setFrame(null); state.setText("电脑已锁定或桌面不可用"); state.setVisibility(View.VISIBLE);
+                        } else if(o.optBoolean("denied")) note("Windows 拒绝了本次操作");
+                    } catch(JSONException e){leave("服务响应异常");}
+                });
+            }
+            @Override public void onMessage(WebSocket ws,ByteString bytes) {
+                byte[] raw=bytes.toByteArray();
+                Bitmap image=BitmapFactory.decodeByteArray(raw,0,raw.length);
+                handler.post(()->{
+                    if(session!=ws || !live || background) return;
+                    if(image!=null) {
+                        screen.setFrame(image);
+                        state.setVisibility(View.GONE);
+                    }
+                    send("op","ack");
+                });
+            }
+            @Override public void onClosing(WebSocket ws,int code,String why) {
+                ws.close(1000,null); ended(ws,code);
+            }
+            @Override public void onFailure(WebSocket ws,Throwable t,Response response) {
+                ended(ws,response==null?0:response.code());
+            }
+        });
+    }
+    private void ended(WebSocket ws,int code) {
+        handler.post(()->{
+            if (session!=ws) return;
+            if (code==4001) prefs.edit().remove("device").apply();
+            leave(code==4001?"配对码过期或密钥无效，请重试":
+                code==4003?"电脑端已断开连接":code==4008?"请稍等一分钟再试":
+                code==4009?"已有设备连接，请先断开原设备":
+                code==403?"请检查两端 Tailscale 账号是否相同":
+                code==1000?"连接已结束":"连接失败，请检查 Tailscale 和电脑端服务");
+        });
+    }
+    private void leave(String message) {
+        handler.removeCallbacks(deadline);
+        if (typing!=null) typing.dismiss();
+        if(screen!=null) {screen.cancel();screen.setFrame(null);screen=null;}
+        if(session!=null) {session.close(1000,"Bye");session=null;}
+        live=false; ticket="";
+        if(!isFinishing()&&!isDestroyed()) login(message);
+    }
+
+    private HorizontalScrollView strip(LinearLayout row) {
+        HorizontalScrollView h=new HorizontalScrollView(this);
+        h.setBackgroundColor(PANEL); row.setPadding(dp(7),dp(5),dp(1),dp(5));
+        h.addView(row); return h;
+    }
+    private void desktop() {
+        root.removeAllViews();
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        LinearLayout page=stack(false), bar=stack(true);
+        toggle=tool(bar,"开启控制",true,()->control(!screen.enabled));
+        tool(bar,"旋转",false,()->screen.rotate());
+        Button zoom=tool(bar,"放大",false,()->{});
+        zoom.setOnClickListener(v->{boolean z=screen.zoom();zoom.setText(z?"适应":"放大");if(z) note("双指移动查看放大区域");});
+        tool(bar,"断开",false,()->leave(""));
+        sharing=tool(bar,Share.running()?"停止共享":"共享手机",false,this::askShare);
+        String[] levels={"省流","均衡","高清"};
+        Button q=tool(bar,levels[quality],false,()->{});
+        q.setOnClickListener(v->{quality=(quality+1)%3;q.setText(levels[quality]);send("op","quality","value",quality);});
+        page.addView(strip(bar),FILL,WRAP);
+        FrameLayout middle=new FrameLayout(this);
+        screen=new Screen(this); middle.addView(screen);
+        state=label("正在获取画面…",15,DIM,false); state.setGravity(Gravity.CENTER);
+        middle.addView(state);
+        page.addView(middle,new LinearLayout.LayoutParams(FILL,0,1));
+        LinearLayout keys=stack(true);
+        tool(keys,"文字",false,this::text);
+        drag=tool(keys,"拖动",false,()->{screen.drag=!screen.drag;style(drag,screen.drag);});
+        tool(keys,"右键",false,()->screen.pointer("right"));
+        tool(keys,"双击",false,()->screen.pointer("double"));
+        String[][] actions={{"回车","Enter"},{"退格","Backspace"},{"Esc","Escape"},{"Tab","Tab"},
+            {"复制","KeyC","ctrl"},{"粘贴","KeyV","ctrl"},{"切换窗口","Tab","alt"},{"Win","MetaLeft"},
+            {"↑","ArrowUp"},{"↓","ArrowDown"},{"←","ArrowLeft"},{"→","ArrowRight"},{"Del","Delete"}};
+        for(String[] a:actions) tool(keys,a[0],false,()->{
+            if(a.length==3) send("op","key","code",a[1],a[2],true);
+            else send("op","key","code",a[1]);
+        });
+        tools=strip(keys); page.addView(tools,FILL,WRAP);
+        root.addView(page); control(false);
+        send("op","quality","value",quality);
+    }
+
+    private void control(boolean value) {
+        screen.cancel(); screen.enabled=value; screen.drag=false;
+        style(drag,false); tools.setVisibility(value?View.VISIBLE:View.GONE);
+        toggle.setText(value?"停止控制":"开启控制");
+        send("op","control","value",value);
+        if(value) note("轻点单击，长按右键，双指滚动");
+        else if(typing!=null) typing.dismiss();
+    }
+    private void text() {
+        EditText input=new EditText(this);
+        input.setSingleLine(); input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(500)});
+        input.setHint("请先点选电脑上的输入位置");
+        typing=new AlertDialog.Builder(this).setTitle("输入文字").setView(input)
+            .setNegativeButton("取消",null).setPositiveButton("发送",(d,w)->{
+                if(live && screen.enabled && input.length()>0) send("op","text","text",input.getText().toString());
+            }).create();
+        typing.show(); input.requestFocus();
+        typing.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+    }
+
+    @Override public void onBackPressed() {
+        if(session!=null) leave(""); else super.onBackPressed();
+    }
+    @Override protected void onStop() {
+        super.onStop(); background=true;
+        if(live) {control(false);send("op","pause","value",true);screen.setFrame(null);}
+    }
+    @Override protected void onStart() {
+        super.onStart(); background=false;
+        if(live) send("op","pause","value",false);
+    }
+    @Override protected void onDestroy() {
+        super.onDestroy();
+        if(session!=null) session.cancel();
+        session=null; handler.removeCallbacksAndMessages(null);
+        client.dispatcher().executorService().shutdown();
+    }
+}

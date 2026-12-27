@@ -1,0 +1,270 @@
+'use strict';
+const $ = id => document.getElementById(id);
+const screenImg = $('screen');
+let socket, active = false, saved = '', pair = location.hash.slice(1);
+let last = {x:0.5,y:0.5}, dragMode = false, pending = null;
+let timer, touchTimer, noticeTimer, zoomed = false;
+let turns = 0;
+if (pair) history.replaceState(null, '', '/');
+try {saved = localStorage.getItem('desk-device') || ''} catch {}
+$('name').textContent = location.hostname.split('.')[0];
+
+function credentials() {
+  const skip = !!(pair || saved);
+  $('secret').hidden = $('secretLabel').hidden = skip;
+  $('saved').hidden = $('forget').hidden = !skip;
+  $('saved').textContent = pair ? '已读取一次性配对码，请在两分钟内连接' : '已记住这台设备';
+  $('trust').hidden = !!saved && !pair;
+}
+function forget() {
+  pair = saved = '';
+  try {localStorage.removeItem('desk-device')} catch {}
+  credentials();
+}
+credentials();
+$('forget').onclick = forget;
+function send(data) {
+  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(data));
+}
+function tip(msg, hold=false) {
+  clearTimeout(noticeTimer);
+  $('notice').textContent = msg;
+  $('notice').hidden = !msg;
+  if (!hold) noticeTimer = setTimeout(() => $('notice').hidden = true, 2600);
+}
+function mode(value) {
+  active = value;
+  cancelPointer();
+  dragMode = false;
+  $('drag').classList.remove('chosen');
+  $('control').textContent = value ? '停止控制' : '开启控制';
+  $('state').textContent = value ? '控制中' : '仅查看';
+  $('desk').classList.toggle('active', value);
+  $('tools').hidden = !value;
+  $('hint').hidden = value;
+  $('typing').hidden = true;
+  $('words').value = '';
+  if (value) tip('轻点单击，长按右键，双指滚动');
+}
+function fit() {
+  const box = $('surface');
+  const w = screenImg.naturalWidth, h = screenImg.naturalHeight;
+  if (!w || !h) return;
+  const scale = Math.min(box.clientWidth / (turns%2 ? h : w),
+                         box.clientHeight / (turns%2 ? w : h));
+  screenImg.style.width = w*scale+'px';
+  screenImg.style.height = h*scale+'px';
+  screenImg.style.transform = 'rotate('+turns*90+'deg)';
+}
+$('rotate').onclick = () => {
+  cancelPointer();
+  turns = (turns + 1) % 4;
+  fit();
+  if (zoomed) $('stage').scrollTo($('stage').clientWidth/2,$('stage').clientHeight/2);
+  tip('画面已旋转 '+turns*90+'°');
+};
+new ResizeObserver(fit).observe($('surface'));
+screenImg.onload = () => {fit(); URL.revokeObjectURL(screenImg.src); send({op:'ack'})};
+screenImg.onerror = () => {if (screenImg.hasAttribute('src')) send({op:'ack'})};
+$('login').onsubmit = e => {
+  e.preventDefault();
+  const secret = pair || saved || $('secret').value.trim();
+  if (!secret) { $('error').textContent = '请先输入访问密钥'; return }
+  if (socket) return;
+  $('error').textContent = '';
+  $('connect').disabled = true;
+  $('connect').textContent = '正在连接…';
+  const ws = socket = new WebSocket('wss://' + location.host + '/session');
+  timer = setTimeout(() => ws.close(), 12000);
+  let opened = false;
+  ws.onopen = () => send({secret,remember:$('remember').checked});
+  ws.onmessage = event => {
+    if (typeof event.data !== 'string') {
+      if (document.hidden) return;
+      if ($('notice').dataset.locked) {tip(''); delete $('notice').dataset.locked}
+      screenImg.src = URL.createObjectURL(new Blob([event.data], {type:'image/jpeg'}));
+      return;
+    }
+    const msg = JSON.parse(event.data);
+    if (msg.ok) {
+      clearTimeout(timer);
+      opened = true;
+      pair = $('secret').value = '';
+      if (msg.token) {
+        try {localStorage.setItem('desk-device',msg.token); saved = msg.token}
+        catch {tip('浏览器未允许记住此设备')}
+      }
+      credentials();
+      $('entry').hidden = true;
+      $('desk').hidden = false;
+      mode(false);
+      send({op:'quality', value:Number($('quality').value)});
+      if (document.hidden) send({op:'pause',value:true});
+    } else if (msg.locked) {
+      screenImg.removeAttribute('src');
+      mode(false);
+      send({op:'control',value:false});
+      tip('桌面不可用，请在电脑端解锁',true);
+      $('notice').dataset.locked = '1';
+    } else if (msg.denied) tip('Windows 拒绝了此次操作');
+  };
+  ws.onclose = e => {
+    clearTimeout(timer);
+    socket = null;
+    mode(false);
+    screenImg.removeAttribute('src');
+    $('entry').hidden = false;
+    $('desk').hidden = true;
+    $('connect').disabled = false;
+    $('connect').textContent = '连接桌面';
+    if (e.code === 4001) forget();
+    $('error').textContent = ({
+      4001:'密钥无效或配对码已过期，请重新输入。',
+      4003:'电脑端已断开连接。',4008:'尝试过多，请稍等一分钟再试。',
+      4009:'已有设备连接，请先断开原设备。',1000:'连接已结束。'
+    })[e.code] || (opened ? '连接中断，请重新连接。' : '无法连接，请检查 Tailscale 和电脑端状态。');
+    tip('');
+    if (document.fullscreenElement) document.exitFullscreen();
+  };
+};
+$('control').onclick = () => {
+  mode(!active);
+  send({op:'control',value:active});
+};
+$('leave').onclick = () => socket?.close(1000);
+$('quality').onchange = e => send({op:'quality',value:Number(e.target.value)});
+$('zoom').onclick = () => {
+  zoomed = !zoomed;
+  $('surface').classList.toggle('zoom', zoomed);
+  $('zoom').textContent = zoomed ? '适应' : '放大';
+  if (zoomed) {
+    tip('双指移动查看放大区域');
+    const stage = $('stage');
+    stage.scrollTo(stage.clientWidth/2, stage.clientHeight/2);
+  }
+};
+$('full').hidden = !document.fullscreenEnabled;
+$('full').onclick = async () => {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await $('desk').requestFullscreen();
+  } catch {tip('当前浏览器不支持全屏')}
+};
+document.onfullscreenchange = () => $('full').textContent = document.fullscreenElement ? '全屏退出' : '全屏';
+document.onvisibilitychange = () => {
+  if ($('desk').hidden) return;
+  mode(false);
+  send({op:'pause', value:document.hidden});
+  if (document.hidden) screenImg.removeAttribute('src');
+};
+window.onpagehide = () => socket?.close(1000);
+
+function position(e) {
+  const r = screenImg.getBoundingClientRect();
+  const clamp = n => Math.max(0, Math.min(1,n));
+  const u = clamp((e.clientX-r.left)/r.width), v = clamp((e.clientY-r.top)/r.height);
+  return [{x:u,y:v},{x:v,y:1-u},{x:1-u,y:1-v},{x:1-v,y:u}][turns];
+}
+const points = new Map();
+let gesture, scroll = 0, moving;
+function cancelPointer() {
+  clearTimeout(touchTimer);
+  if (pending?.down) send({op:'up',...last});
+  points.clear();
+  pending = gesture = moving = null;
+}
+function move(pos) {
+  if (!moving) requestAnimationFrame(() => {
+    if (moving && active) send({op:'move',...moving});
+    moving = null;
+  });
+  moving = pos;
+}
+screenImg.oncontextmenu = e => e.preventDefault();
+screenImg.onpointerdown = e => {
+  if (!active) return;
+  e.preventDefault();
+  screenImg.setPointerCapture(e.pointerId);
+  points.set(e.pointerId, e);
+  if (points.size > 1) {
+    clearTimeout(touchTimer);
+    if (pending?.down) send({op:'up',...last});
+    pending = moving = null;
+    gesture = true;
+    scroll = 0;
+    return;
+  }
+  last = position(e);
+  const down = e.pointerType === 'mouse' && e.button === 0 || dragMode;
+  pending = {down,start:e,op:e.button === 2 ? 'right' : 'click'};
+  if (down) send({op:'down',...last});
+  else if (e.pointerType === 'touch') touchTimer = setTimeout(() => {
+    if (pending) {send({op:'right',...last}); pending = null}
+  },550);
+};
+screenImg.onpointermove = e => {
+  if (!active) return;
+  const prev = points.get(e.pointerId);
+  if (prev) points.set(e.pointerId, e);
+  if (gesture) {
+    if (!prev || points.size < 2) return;
+    if (zoomed) $('stage').scrollBy((prev.clientX-e.clientX)/2,(prev.clientY-e.clientY)/2);
+    else {
+      scroll += (e.clientY-prev.clientY)/2;
+      const steps = Math.trunc(scroll/25);
+      if (steps) {send({op:'wheel',steps}); scroll -= steps*25}
+    }
+    return;
+  }
+  if (e.pointerType !== 'mouse' && !pending) return;
+  last = position(e);
+  if (pending && Math.hypot(e.clientX-pending.start.clientX,e.clientY-pending.start.clientY)>8) {
+    clearTimeout(touchTimer);
+    pending.moved = true;
+  }
+  if (pending?.down || e.pointerType === 'mouse' || pending?.moved) move(last);
+};
+screenImg.onpointerup = e => {
+  if (!active) return;
+  points.delete(e.pointerId);
+  if (gesture) {if (!points.size) gesture=false; return}
+  clearTimeout(touchTimer);
+  moving = null;
+  if (!pending) return;
+  last = position(e);
+  if (pending.down) send({op:'up',...last});
+  else if (!pending.moved) send({op:pending.op,...last});
+  pending = null;
+};
+screenImg.onpointercancel = cancelPointer;
+window.onblur = cancelPointer;
+screenImg.addEventListener('wheel', e => {
+  if (!active || e.ctrlKey) return;
+  e.preventDefault();
+  send({op:'move',...position(e)});
+  send({op:'wheel',steps:-Math.sign(e.deltaY)});
+},{passive:false});
+$('drag').onclick = () => {
+  dragMode = !dragMode;
+  $('drag').classList.toggle('chosen',dragMode);
+  tip(dragMode ? '已开启单指拖动' : '已恢复轻点');
+};
+$('keys').onclick = e => {
+  if (!active) return;
+  const {code,mod,op} = e.target.dataset;
+  if (code) send({op:'key',code,alt:mod==='alt',ctrl:mod==='ctrl'});
+  if (op) send({op,...last});
+};
+$('type').onclick = () => {$('typing').hidden=false; $('words').focus()};
+$('closeText').onclick = () => $('typing').hidden = true;
+$('typing').onsubmit = e => {
+  e.preventDefault();
+  if (active && $('words').value) send({op:'text',text:$('words').value});
+  $('words').value = '';
+};
+document.addEventListener('keydown', e => {
+  if (!active || e.target.matches('input,select') || e.metaKey || e.isComposing) return;
+  if (!/^(Key[A-Z]|Digit\d|F([1-9]|1[0-2])|Arrow(Up|Down|Left|Right)|Backspace|Tab|Enter|Escape|Space|PageUp|PageDown|End|Home|Insert|Delete|Minus|Equal|Comma|Period|Slash|Semicolon|Quote|BracketLeft|BracketRight|Backslash|Backquote)$/.test(e.code)) return;
+  e.preventDefault();
+  send({op:'key',code:e.code,ctrl:e.ctrlKey,shift:e.shiftKey,alt:e.altKey});
+});
