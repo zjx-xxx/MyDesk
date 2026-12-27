@@ -8,13 +8,14 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 
-VERSION = "2.2.0"
-BUILD = 22
+VERSION = "2.2.1"
+BUILD = 23
 REPO = "zjx-xxx/MyDesk"
 BASE = f"https://github.com/{REPO}/releases"
 PUBLIC = Path(__file__).with_name("release-key.pem")
@@ -36,10 +37,17 @@ def verify(raw):
 def fetch(url, limit):
     req = urllib.request.Request(url, headers={"User-Agent": "MyDesk/"+VERSION,
                                               "Cache-Control":"no-cache"})
-    with urllib.request.urlopen(req, timeout=25) as r:
-        if not r.url.startswith("https://") or r.status != 200:
-            raise ValueError("Invalid download")
-        body = r.read(limit+1)
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=25) as r:
+                if not r.url.startswith("https://") or r.status != 200:
+                    raise ValueError("Invalid download")
+                body = r.read(limit+1)
+            break
+        except OSError:
+            if attempt == 2:
+                raise
+            time.sleep(1+attempt)
     if not body or len(body)>limit:
         raise ValueError("Invalid size")
     return body
@@ -85,7 +93,11 @@ $backup = $next + '.bak'
 $process = Get-Process -Id $env:DESK_PID -ErrorAction SilentlyContinue
 if ($process -and !$process.WaitForExit(30000)) {exit 1}
 try {
-  if ((Get-FileHash -LiteralPath $next -Algorithm SHA256).Hash -ne $env:DESK_EXPECT) {throw 'Invalid package'}
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try {
+    $hash = [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($next))).Replace('-','')
+  } finally { $sha.Dispose() }
+  if ($hash -ne $env:DESK_EXPECT) {throw 'Invalid package'}
   for ($n=0; $n -lt 50; $n++) {
     try {[IO.File]::Replace($next,$old,$backup); break}
     catch [IO.IOException] {Start-Sleep -Milliseconds 200}
@@ -93,7 +105,7 @@ try {
   if (![IO.File]::Exists($backup)) {throw 'File is busy'}
   Start-Process -FilePath $old -WorkingDirectory ([IO.Path]::GetDirectoryName($old)) -WindowStyle Hidden
 } catch {
-  if ([IO.File]::Exists($backup)) {[IO.File]::Replace($backup,$old,$null)}
+  if ([IO.File]::Exists($backup)) {[IO.File]::Replace($backup,$old,$next+'.failed')}
   Start-Process -FilePath $old -WorkingDirectory ([IO.Path]::GetDirectoryName($old)) -WindowStyle Hidden
   exit 1
 }

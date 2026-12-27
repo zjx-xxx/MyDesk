@@ -54,6 +54,15 @@ final class Updater {
     }
 
     private byte[] fetch(String url,int limit)throws Exception {
+        for(int attempt=0; ; attempt++) {
+            try {return read(url,limit);}
+            catch(IOException e) {
+                if(attempt>=2) throw e;
+                Thread.sleep(1000L*(attempt+1));
+            }
+        }
+    }
+    private byte[] read(String url,int limit)throws Exception {
         Request req=new Request.Builder().url(url).header("Cache-Control","no-cache").build();
         try(Response r=client.newCall(req).execute()){
             if(!r.isSuccessful() || r.body()==null || r.body().contentLength()>limit) throw new IOException();
