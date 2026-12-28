@@ -60,8 +60,17 @@
     <div id="aiProject"><label for="aiChoices">项目</label>
       <select id="aiChoices" aria-label="切换已授权项目" disabled></select>
     </div>
+    <div id="chatTools" class="aiBar" hidden>
+      <button id="chatHistory">历史对话</button><button id="chatNew">新对话</button>
+      <button id="chatEarlier" hidden>更早消息</button><button id="chatLatest" hidden>回到最新</button>
+    </div>
+    <dialog id="chatPicker">
+      <div class="aiBar"><strong>历史对话</strong><button id="chatClose">关闭</button></div>
+      <input type="search" id="chatSearch" placeholder="搜索对话标题" aria-label="搜索对话标题">
+      <div id="chatList"></div>
+    </dialog>
     <div id="aiState" role="status"></div>
-    <div id="aiLog" tabindex="0"><p id="aiPrompt"></p><p id="aiOutput"></p></div>
+    <div id="aiLog" tabindex="0"><p id="chatPast"></p><p id="aiPrompt"></p><p id="aiOutput"></p></div>
     <form id="aiForm">
       <textarea id="aiInput" rows="3" maxlength="2000" required aria-label="新任务" placeholder="描述一个独立任务，例如：检查这个项目的启动流程"></textarea>
       <div class="aiBar"><small>断开后继续运行，最长 30 分钟</small><button id="aiStop" type="button" disabled>停止</button><button class="accent" id="aiStart" disabled>发送任务</button></div>

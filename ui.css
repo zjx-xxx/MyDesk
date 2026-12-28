@@ -45,7 +45,16 @@ footer{padding-bottom:max(8px,env(safe-area-inset-bottom))}
 #aiProject{color:var(--dim);display:flex;align-items:center;gap:12px}
 #aiChoices{flex:1;min-width:0;color:#edf5fc;font-size:16px;text-overflow:ellipsis}
 #aiChoices:disabled{opacity:1}
-#aiState{color:var(--mint)}
+#aiState{color:var(--mint);overflow-wrap:anywhere;max-height:5em;overflow:auto}
+#chatTools{flex-wrap:wrap;gap:5px}
+#chatTools button{font-size:14px;min-height:36px;padding:6px 10px}
+#chatPicker{width:min(520px,94%);padding:16px;border:1px solid #344456;border-radius:18px;background:var(--panel);color:inherit}
+#chatPicker::backdrop{background:#03090ec9}
+#chatSearch{width:100%;margin:12px 0}
+#chatList{max-height:55vh;overflow:auto}
+#chatList button{display:block;width:100%;text-align:left;white-space:normal;overflow-wrap:anywhere;margin-bottom:6px}
+#chatList small{display:block;margin-top:5px}
+#chatPast:not(:empty){padding-bottom:18px;color:#d3e5ee}
 #aiLog{flex:1;min-height:110px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
 #aiPrompt:not(:empty){background:var(--panel);padding:14px;border-radius:14px;margin-bottom:16px}
 #aiInput{display:block;margin-bottom:10px;resize:vertical;width:100%;padding:12px;font:inherit;font-size:16px;color:inherit;background:var(--panel);border:1px solid #344456;border-radius:12px}

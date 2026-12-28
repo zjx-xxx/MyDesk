@@ -3,6 +3,9 @@ import asyncio
 import ctypes
 import sys
 from queue import SimpleQueue
+from pathlib import Path
+from codex_tasks import find_codex
+from codex_history import discover
 from threading import Thread
 import updates
 import time
@@ -120,6 +123,8 @@ class Panel:
 
     def close_manager(self):
         if self.manager:
+            if getattr(self.manager, "loading", None):
+                self.manager.loading.cancel()
             self.manager.destroy()
             self.manager = None
 
@@ -137,47 +142,117 @@ class Panel:
         win.configure(bg=BG, padx=20, pady=18)
         win.protocol("WM_DELETE_WINDOW", self.close_manager)
         win.bind("<Escape>", lambda _: self.close_manager())
-        tk.Label(win, text="授权一次，手机和网页随时切换", fg=GREEN, bg=BG,
+        tk.Label(win, text="从 Codex 添加项目", fg=GREEN, bg=BG,
                  font=(FONT, 14, "bold")).pack(anchor="w")
-        tk.Label(win, text="请选择可信的 Git 项目。授权保存在本机，重启小窗仍有效。\n"
-                 "所有配对设备都可调用本机 Codex，使用账号额度，项目内容可能发送给模型。",
+        tk.Label(win, text="点选一个或多个可信目录，再选择权限。授权保存在本机，重启后仍有效。\n"
+                 "配对设备可以查看及续聊这些项目的历史对话。任务使用本机额度，内容可能发给模型。",
                  justify="left", fg=DIM, bg=BG, font=(FONT, 10)).pack(anchor="w", pady=(6,14))
-        box = tk.Listbox(win, height=7, width=62, bg=CARD, fg=FG, font=(FONT, 10),
-                         relief="flat", selectbackground="#31556b", exportselection=False)
-        box.pack(fill="both", expand=True)
-        bar = tk.Scrollbar(win, orient="horizontal", command=box.xview)
-        box.config(xscrollcommand=bar.set)
-        bar.pack(fill="x")
+        top = tk.Frame(win, bg=BG)
+        top.pack(fill="x", pady=(0,6))
+        tk.Label(top, text="搜索", fg=DIM, bg=BG, font=(FONT,10)).pack(side="left")
+        query = tk.StringVar()
+        tk.Entry(top, textvariable=query, font=(FONT,10), width=24, bg=CARD, fg=FG,
+                 insertbackground=FG).pack(side="left", padx=6)
+        info = tk.Label(top, text="", fg=GREEN, bg=BG, font=(FONT,9))
+        info.pack(side="left")
+        def listing(height):
+            frame = tk.Frame(win, bg=BG)
+            frame.pack(fill="both", expand=True)
+            widget = tk.Listbox(frame, height=height, width=78, bg=CARD, fg=FG, font=(FONT,10),
+                               relief="flat", selectbackground="#31556b", exportselection=False,
+                               selectmode="multiple")
+            scroll = tk.Scrollbar(frame, command=widget.yview)
+            scroll.pack(side="right", fill="y")
+            widget.config(yscrollcommand=scroll.set)
+            widget.pack(fill="both", expand=True)
+            x = tk.Scrollbar(win, orient="horizontal", command=widget.xview)
+            widget.config(xscrollcommand=x.set)
+            x.pack(fill="x")
+            return widget
+
+        available = listing(8)
         row = tk.Frame(win, bg=BG)
-        row.pack(fill="x", pady=(14, 0))
+        row.pack(fill="x", pady=(7, 12))
+        tk.Label(win, text="已授权项目", fg=GREEN, bg=BG, font=(FONT,11,"bold")).pack(anchor="w")
+        box = listing(4)
+        candidates, visible, selected = [], [], set()
+
+        def selection(event=None):
+            selected.difference_update(visible)
+            selected.update(visible[i] for i in available.curselection())
+            info.config(text=f"可添加 {len(visible)} 个  ·  已选 {len(selected)} 个")
+
+        def filter_rows(*args):
+            visible.clear()
+            available.delete(0, "end")
+            existing = {Path(p["path"]) for p in ai.projects.values()}
+            selected.difference_update(existing)
+            for path, name, count in candidates:
+                if path in existing or query.get().strip().casefold() not in f"{name} {path}".casefold():
+                    continue
+                visible.append(path)
+                available.insert("end", f"  {name}   ·   {count} 个对话   ·   {path}")
+                if path in selected:
+                    available.selection_set(len(visible)-1)
+            selection()
+
+        async def fetch():
+            try:
+                data = await discover(find_codex(), ai.attach_job)
+                if self.manager is win:
+                    candidates[:] = data
+                    filter_rows()
+            except Exception:
+                if self.manager is win:
+                    info.config(text="读取失败，可刷新或手动添加")
+            finally:
+                if self.manager is win:
+                    reload_button.config(state="normal")
+
+        def reload():
+            info.config(text="正在读取本机 Codex…")
+            reload_button.config(state="disabled")
+            win.loading = asyncio.create_task(fetch())
+
+        reload_button = tk.Button(top, text="刷新列表", command=reload, bg="#2b4054", fg=FG, relief="flat")
+        reload_button.pack(side="right")
+        available.bind("<<ListboxSelect>>", selection)
+        query.trace_add("write", filter_rows)
 
         def refresh():
             box.delete(0, "end")
             for i, (key, project) in enumerate(ai.projects.items()):
                 mode = "可修改" if project["writable"] else "只读"
-                box.insert("end", f'  {project["name"]}   ·   {mode}   ·   {project["path"]}')
-                if key == ai.selected:
-                    box.selection_set(i)
-                    box.see(i)
+                history = "含对话" if project.get("conversations") else "仅独立任务"
+                box.insert("end", f'  {project["name"]}   ·   {mode}   ·   {history}   ·   {project["path"]}')
             if not ai.projects:
                 box.insert("end", "  还没有项目。点击下方按钮添加第一个项目。")
             remove_button.config(state="normal" if ai.projects else "disabled")
+            filter_rows()
 
         def change(write=None):
             if self.desk.viewer or ai.worker:
                 return
             try:
-                if write is None:
+                if write in (None, "history"):
                     if not box.curselection() or not ai.projects:
                         return
-                    ai.remove(list(ai.projects)[box.curselection()[0]])
+                    keys = [list(ai.projects)[i] for i in box.curselection()]
+                    if write == "history":
+                        ai.allow_history(keys)
+                    else:
+                        for key in keys:
+                            ai.remove(key)
                 else:
-                    mode = "允许修改" if write else "只读"
-                    path = filedialog.askdirectory(parent=win, mustexist=True,
-                            title=f"选择 Git 项目并持续授权 · {mode}")
-                    if not path or self.desk.viewer:
-                        return
-                    ai.enable(path, writable=write)
+                    paths = [p for p,_,_ in candidates if p in selected]
+                    if not paths:
+                        mode = "允许修改" if write else "只读"
+                        path = filedialog.askdirectory(parent=win, mustexist=True,
+                                title=f"手动添加项目及历史对话 · {mode}")
+                        if not path or self.desk.viewer:
+                            return
+                        paths = [path]
+                    ai.add_many(paths, writable=write)
                 refresh()
             except (ValueError, OSError, RuntimeError) as error:
                 messagebox.showerror("无法更新项目", str(error), parent=win)
@@ -187,11 +262,16 @@ class Panel:
                           fg=BG if primary else FG, font=(FONT, 10), relief="flat", padx=12, pady=6)
             b.pack(side="left", padx=(0, 7))
             return b
-        action("添加只读项目", lambda: change(False), True)
-        action("添加可修改项目", lambda: change(True))
+        action("添加为只读", lambda: change(False), True)
+        action("添加为可修改", lambda: change(True))
+        tk.Label(row, text="未选中时可手动选择目录", bg=BG, fg=DIM, font=(FONT,9)).pack(side="left")
+        row = tk.Frame(win, bg=BG)
+        row.pack(fill="x", pady=(10,0))
+        action("为选中项目开启对话", lambda: change("history"))
         remove_button = action("移除选中", change)
         action("完成", self.close_manager)
         refresh()
+        reload()
 
     def update_click(self):
         if self.pending:

@@ -9,6 +9,7 @@ import subprocess
 import tomllib
 
 import pywintypes
+import codex_history as chats
 
 LIMIT = 30 * 60
 MAX_OUTPUT = 24000
@@ -42,10 +43,11 @@ def find_codex():
     raise ValueError("未找到 codex.exe。请安装新版 Codex CLI，运行 codex login 后重启小窗。")
 
 
-def project_identity(folder):
+def project_identity(folder, git_only=True):
     if (not folder.is_absolute() or folder == folder.parent or not folder.is_dir()
-            or folder.resolve(strict=True) != folder or not (folder / ".git").exists()):
-        raise ValueError("请选择可信的 Git 项目根目录（含 .git）。")
+            or folder.resolve(strict=True) != folder or not chats.local_folder(folder)
+            or (git_only and not (folder / ".git").exists())):
+        raise ValueError("请选择可信的本地项目目录。")
     info = folder.stat()
     if not info.st_ino:
         raise ValueError("该文件系统无法识别项目目录，请选择其他本地项目。")
@@ -62,6 +64,7 @@ class CodexTasks:
         self.revision = 0
         self.access, self.scope = access, scope
         self.projects, self.history = {}, {}
+        self._clear_chat()
         self.selected = ""
         saved = access.keys.get("codex", {}) if access else {}
         if scope and saved.get("scope") == scope:
@@ -80,12 +83,13 @@ class CodexTasks:
 
     def _activate(self, key):
         if self.selected in self.projects:
-            self.history[self.selected] = (self.status, self.prompt, self.output)
+            self.history[self.selected] = (self.status, self.prompt, self.output, self.chat)
         self.selected = key
         p = self.projects[key]
         self.folder = Path(p["path"])
         self.writable = p["writable"]
-        self.status, self.prompt, self.output = self.history.get(key, ("等待任务", "", ""))
+        self._clear_chat()
+        self.status, self.prompt, self.output, self.chat = self.history.get(key, ("等待任务", "", "", self.chat))
         # A fresh id also invalidates any send queued for the previous project.
         self.task_id = secrets.token_hex(8)
         self.revision += 1
@@ -93,30 +97,45 @@ class CodexTasks:
     def _valid(self, key):
         p = self.projects[key]
         try:
-            return project_identity(Path(p["path"])) == p["identity"]
+            return project_identity(Path(p["path"]), p.get("git", True)) == p["identity"]
         except (OSError, RuntimeError, ValueError):
             return False
 
     def enable(self, path, writable=False):
+        self.add_many([path], writable)
+
+    def add_many(self, paths, writable=False):
         if self.worker:
             raise ValueError("请先结束当前任务")
-        folder = Path(path).resolve(strict=True)
-        identity = project_identity(folder)
-        if any(Path(p["path"]) == folder for p in self.projects.values()):
-            raise ValueError("项目已授权。如需更改权限，请先移除再添加。")
-        if len(self.projects) >= 40:
-            raise ValueError("最多可授权 40 个项目，请先移除不再使用的项目。")
+        if not paths or len(self.projects)+len(paths)>100:
+            raise ValueError("请选择项目，最多可授权 100 个目录。")
         self.exe = find_codex()
-        key = secrets.token_hex(12)
-        label = folder.name
+        projects = self.projects.copy()
         used = {p["name"].casefold() for p in self.projects.values()}
-        n = 1
-        while label.casefold() in used:
-            n += 1
-            label = f"{folder.name} ({n})"
-        project = dict(path=str(folder), writable=writable, identity=identity, name=label)
-        self._save({**self.projects, key: project}, key)
+        for path in paths:
+            folder = Path(path).resolve(strict=True)
+            git = (folder/".git").exists()
+            identity = project_identity(folder, git)
+            if any(Path(p["path"]) == folder for p in projects.values()):
+                raise ValueError("项目已授权。如需更改权限，请先移除再添加。")
+            key = secrets.token_hex(12)
+            label = folder.name
+            n = 1
+            while label.casefold() in used:
+                n += 1
+                label = f"{folder.name} ({n})"
+            used.add(label.casefold())
+            projects[key] = dict(path=str(folder), writable=writable, identity=identity,
+                                 name=label, git=git, conversations=True)
+        self._save(projects, key)
         self._activate(key)
+
+    def allow_history(self, keys):
+        if self.worker or not keys or not all(k in self.projects and self._valid(k) for k in keys):
+            raise ValueError("请先结束任务并检查项目路径")
+        self._save({k: dict(p, conversations=True) if k in keys else p
+                    for k,p in self.projects.items()}, self.selected)
+        self.revision += 1
 
     def remove(self, key):
         if self.worker:
@@ -139,6 +158,7 @@ class CodexTasks:
 
     def disable(self):
         self.cancel()
+        self._clear_chat()
         self.projects = {}
         self.history.clear()
         self.selected = ""
@@ -157,13 +177,50 @@ class CodexTasks:
                 self.job.Close()
                 self.job = None
 
+    def _clear_chat(self):
+        self.chat = dict(tid="", title="", past="", cursor=None, older=False)
+        self.persist = False
+
+    @property
+    def chat_allowed(self):
+        return bool(self.projects.get(self.selected, {}).get("conversations"))
+
+    async def browse(self, data):
+        if (not self.chat_allowed or data.get("id") != self.task_id or self.worker
+                or data.get("project") != self.selected or not self._valid(self.selected)):
+            raise chats.HistoryError("请检查项目授权，并等待当前任务结束")
+        op = data["op"]
+        folder = self.folder
+        if op != "aiNew":
+            async with chats.reader(find_codex(), self.attach_job) as call:
+                if op == "aiThreads":
+                    result = await chats.conversations(call, folder)
+                else:
+                    tid = data.get("conversation") if op == "aiRead" else self.chat["tid"]
+                    cursor = self.chat["cursor"] if op == "aiEarlier" else None
+                    title, past, more = await chats.read_page(call, folder, tid, cursor)
+            if (data["id"] != self.task_id or self.worker or not self.chat_allowed
+                    or data["project"] != self.selected or not self._valid(self.selected)):
+                raise chats.HistoryError("项目状态已更新，请重试")
+            if op == "aiThreads":
+                return result
+        self._clear_chat()
+        if op != "aiNew":
+            self.chat.update(tid=tid, title=title, past=past, cursor=more, older=bool(cursor))
+        self.status = "继续对话" if self.chat["tid"] else "等待任务"
+        self.prompt = self.output = ""
+        self.task_id = secrets.token_hex(8)
+        self.revision += 1
+
     def snapshot(self):
         choices = [dict(key=k, name=p["name"], writable=p["writable"])
                    for k,p in self.projects.items()]
         return dict(project=self.projects[self.selected]["name"] if self.selected else "",
                     choices=choices, selected=self.selected, writable=self.writable,
                     busy=bool(self.worker), status=self.status, output=self.output,
-                    prompt=self.prompt, id=self.task_id)
+                    prompt=self.prompt, id=self.task_id, chatAllowed=self.chat_allowed,
+                    conversation=self.chat["tid"], title=self.chat["title"],
+                    past=self.chat["past"], earlier=bool(self.chat["cursor"]), older=self.chat["older"])
 
     def command(self, data):
         if not self.folder:
@@ -203,6 +260,14 @@ class CodexTasks:
         if (not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 2000
                 or "\0" in prompt or any(0xD800 <= ord(c) <= 0xDFFF for c in prompt)):
             return "请填写 1 至 2000 字的任务"
+        if data.get("conversation","") != self.chat["tid"] or self.chat["older"]:
+            return "请先回到最新对话并核对后发送"
+        self.persist = self.chat_allowed and "conversation" in data
+        if self.chat["tid"] and self.prompt:
+            self.chat["past"] = (self.chat["past"] + "\n\n你\n" + self.prompt +
+                                 "\n\nCodex\n" + self.output).strip()[-60000:]
+        elif not self.chat["tid"]:
+            self.chat["title"] = prompt.strip()[:60] if self.persist else ""
         self.prompt = prompt.strip()
         self.output = ""
         self.task_id = secrets.token_hex(8)
@@ -214,16 +279,29 @@ class CodexTasks:
 
     def argv(self):
         sandbox = "workspace-write" if self.writable else "read-only"
-        return [str(self.exe), "exec", "--json", "--ephemeral", "--ignore-user-config",
+        args = [str(self.exe), "exec", "--json", "--ignore-user-config",
                 "--sandbox", sandbox, "-c", "approval_policy=\"never\"",
-                *sandbox_options(), "--cd", str(self.folder), "-"]
+                *sandbox_options(), "--cd", str(self.folder)]
+        if not self.persist:
+            args.append("--ephemeral")
+        if not self.projects[self.selected].get("git", True):
+            # The Windows user explicitly selected this non-Git folder in the local panel.
+            args.append("--skip-git-repo-check")
+        if self.chat["tid"]:
+            args += ["resume", self.chat["tid"]]
+        return args+["-"]
 
     def event(self, event):
         # Forward only public assistant text. Tool arguments, logs and reasoning stay local.
         if self.stopping:
             return
         kind = event.get("type")
-        if kind == "turn.started":
+        if kind == "thread.started" and self.persist:
+            tid = event["thread_id"]
+            if not chats.ID.fullmatch(tid) or self.chat["tid"] not in ("", tid):
+                raise chats.HistoryError("Codex 返回了不同的对话，已停止")
+            self.chat["tid"] = tid
+        elif kind == "turn.started":
             self.status = "处理中"
         elif kind == "item.started":
             self.status = {"command_execution": "执行项目命令", "file_change": "修改文件",
@@ -249,6 +327,11 @@ class CodexTasks:
             if not self._valid(self.selected):
                 result = "项目路径已变更，请重新选择"
                 return
+            if self.chat["tid"]:
+                async with chats.reader(self.exe, self.attach_job) as call:
+                    await chats.verify(call, self.folder, self.chat["tid"])
+                if self.stopping or not self.chat_allowed or not self._valid(self.selected):
+                    return
             proc = await asyncio.create_subprocess_exec(
                 *self.argv(), cwd=self.folder, creationflags=subprocess.CREATE_NO_WINDOW,
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
@@ -268,6 +351,8 @@ class CodexTasks:
                         completed = True
                 if await proc.wait() == 0 and completed:
                     result = "已完成" if self.output else "已完成，未返回文字"
+        except chats.HistoryError as error:
+            result = str(error)
         except TimeoutError:
             result = "已超时，任务已停止"
         except (OSError, ValueError, KeyError, TypeError, AttributeError, pywintypes.error):

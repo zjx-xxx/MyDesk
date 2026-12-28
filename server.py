@@ -16,6 +16,8 @@ import win32api
 import win32con
 import win32crypt
 import win32job
+import pywintypes
+import codex_history
 from desktop import Camera, Controls
 from codex_tasks import CodexTasks
 
@@ -324,6 +326,19 @@ class Desk:
                     ready.set()
                     if self.ai_open:
                         await send_ai()
+                elif op in ("aiThreads", "aiRead", "aiNew", "aiEarlier", "aiLatest") and self.ai_open:
+                    try:
+                        threads = await self.ai.browse(data)
+                        if self.viewer is not ws:
+                            break
+                        if threads is not None:
+                            await ws.send(json.dumps(dict(threads=threads, id=data["id"])))
+                        else:
+                            await send_ai()
+                    except codex_history.HistoryError as error:
+                        await send_ai(str(error))
+                    except (OSError, ValueError, KeyError, TypeError, pywintypes.error):
+                        await send_ai("未能读取对话，请检查电脑端 Codex CLI 后重试")
                 elif op in ("aiStart", "aiStop", "aiSelect") and self.ai_open:
                     await send_ai(self.ai.command(data))
                 elif op == "ack":
