@@ -1,6 +1,6 @@
 # 小窗 · 私人远程桌面
 
-在自己的 Tailscale 网络中通过 Windows 和 Android 双向查看与操作屏幕。Windows 端同时提供浏览器控制页面，Android 端支持经用户授权的手机投屏和远程触控。
+Windows 和 Android 可通过蒲公英、可信局域网或 Tailscale 双向查看与操作屏幕，支持 Codex 任务。浏览器控制页面使用 Tailscale。
 
 **下载稳定版**　[Windows EXE](https://github.com/zjx-xxx/MyDesk/releases/latest/download/MyDesk.exe) · [Android APK](https://github.com/zjx-xxx/MyDesk/releases/latest/download/MyDesk.apk) · [所有版本与校验文件](https://github.com/zjx-xxx/MyDesk/releases)
 
@@ -36,6 +36,19 @@
 
 ## Windows 与 Android 双向控制
 
+### 蒲公英 / 内网直连
+
+两端请升级到 2.8.0 或以上。跨城使用可选贝锐蒲公英，不需要安装 Tailscale、购买公网 IP、租服务器或配置路由器端口映射。请保持被控电脑开机、已登录并运行小窗。按[蒲公英官方说明](https://pgy.oray.com/news/64793.html)，基础组网有 3 个免费成员名额，中转带宽有限。免费条件可能调整，请以账号页面为准。
+
+1. 电脑和手机安装[蒲公英通用客户端](https://pgy.oray.com/download/)，按[软件组网教程](https://service.oray.com/question/10258)加入同一对等网络。请使用支持跨平台组网的通用版。在蒲公英里查看 Windows 电脑的虚拟 IPv4 地址。
+2. 电脑打开小窗，点「连接方式」，选与该虚拟 IP 完全相同的地址，点「使用选中地址」。未安装或无法启动 Tailscale 时可直接在选择窗口设置。未看到地址时，先确认蒲公英已连接，再点「刷新」。切换前请断开设备并等待小窗任务结束。
+3. 在电脑端按需授权「Codex 项目」。点「扫码 / 查看密钥」，手机小窗选「蒲公英 / 内网」，按需勾选记住设备并点「扫码配对」。请只扫自己电脑上的配对码。若无法扫码，可粘贴电脑面板中包含 @ 和完整证书指纹的地址，再输入电脑密钥。
+4. 两端各自记住上次选择。手机下次打开蒲公英组网后即可从小窗进入「控制电脑」或「Codex 任务」。如果虚拟 IP 或电脑证书变化，请当面核实电脑身份，清除手机当前方式的配对后重新扫码，并核对项目授权。连接较慢可把画质切到「省流」。
+
+在同一个可信局域网时，可直接选择电脑的局域网 IPv4，手机接入同一网络，跳过第 1 步。请勿在公共 Wi-Fi 使用此方式。同一时刻只启用一种连接方式。切回 Tailscale 时，两端都要切换。两种方式的配对、密钥与项目授权分别保存，重置密钥仅影响当前方式。
+
+此连接仅向安卓 App 提供加密会话，不提供网页。电脑只监听手动选定的私有 IPv4 的 TCP 9444。安卓根据配对码校验电脑证书和地址。地址失效时服务会停止并提示重新选择。若 Windows 防火墙拦截，检查是否允许小窗在选定的可信网络和地址上接收入站连接。不要关闭防火墙或将端口映射到公网。
+
 ### 电脑端后台运行
 
 - 点击主面板「后台运行」或右上角 ×，主窗口和手机预览会收进 Windows 系统托盘，连接保持在线。面板会隐藏密钥并作废当前二维码。普通最小化仍保留任务栏按钮。
@@ -43,7 +56,7 @@
 - 后台收到手机共享时，预览不会自动弹出。打开小窗即可查看。如需操作手机，请在预览窗口重新点「开启控制」。
 - 双击 EXE 默认显示面板。需要直接在后台启动时，可在文件所在目录的 PowerShell 运行 `.\MyDesk.exe --tray`。没有设置登录自启。若系统托盘暂不可用，面板会显示提示，此时请用最小化按钮。
 
-### 首次连接
+### 首次使用 Tailscale 连接
 
 1. 电脑和手机安装 [Tailscale](https://tailscale.com/download)，用相同账号连接。两端可以使用不同网络。
 2. 在 Windows 电脑上双击 MyDesk.exe，等面板显示「服务已开启」。单文件版含手机安装包和浏览器界面，无需安装 Python。与旧脚本版共用密钥，同一时间仅启动一个版本。
@@ -78,13 +91,13 @@
 
 ## 安全与排查
 
-- 服务只监听 127.0.0.1 的动态端口，通过 [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) 的独立 HTTPS 端口 9443 提供访问。保留已有的其他端口。无需路由器端口转发，不要将本服务设置为 Funnel。
-- 只有主机所属的 Tailscale 用户且凭据有效时才能获取画面或控制。受标签管理的设备可能缺少用户身份。403 请核对登录账号。页面打不开时，先确认面板仍开启、两端都已连接 Tailscale、域名能解析、访问规则允许 TCP 9443，并检查浏览器是否使用了其他代理。不要忽略证书警告。
+- Tailscale 模式只监听 127.0.0.1 的动态端口，通过 [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) 的独立 HTTPS 端口 9443 提供访问。保留已有的其他端口。无需路由器端口转发，不要将本服务设置为 Funnel。
+- Tailscale 模式下，只有主机所属的 Tailscale 用户且凭据有效时才能获取画面或控制。受标签管理的设备可能缺少用户身份。403 请核对登录账号。页面打不开时，先确认面板仍开启、两端都已连接 Tailscale、域名能解析、访问规则允许 TCP 9443，并检查浏览器是否使用了其他代理。不要忽略证书警告。
 - 密钥由当前 Windows 用户的 DPAPI 保护，保存在 %LOCALAPPDATA%\MyDesk\access.dpapi。妥善保管长期密钥和二维码，切勿转发。如遗失手机，立即重置密钥并在 Tailscale 中移除丢失设备。
 
 ## 从源码运行和打包
 
-在项目目录运行以下 PowerShell 命令。使用含 Tk 的 Python 3.12 和默认路径下的 Tailscale。
+在项目目录运行以下 PowerShell 命令。使用含 Tk 的 Python 3.12。选择 Tailscale 时需安装在默认路径。
 
 ```powershell
 python -m venv .venv
@@ -99,6 +112,8 @@ python -m venv .venv
 运行 `.\.venv\Scripts\python.exe check_live.py` 可用临时数据测试进度同步、项目隔离、续发、撤回和中断处理。
 
 安装 Chrome 和 npm 依赖后，运行 `node check_scroll.cjs` 可在模拟手机视口中测试滚动、停止惯性、旋转、放大和平移，不向电脑桌面发送实际操作。
+
+运行 `.\.venv\Scripts\python.exe check_private.py` 可在回环地址测试内网模式、TLS、配对和双向会话，无需连接蒲公英。
 
 打包需 JDK 21、Android SDK 35、Build Tools 35.0.0 和 PyInstaller 6.22.3。在关闭 EXE 后运行 `.\.venv\Scripts\python.exe -m pip install pyinstaller==6.22.3` 和 `.\.venv\Scripts\python.exe build.py`。产物在 dist 目录。Android 依赖见 android/deps.txt。签名文件保存在 %LOCALAPPDATA%\MyDesk\signing，请勿上传。不同签名的 APK 不能相互覆盖安装。
 

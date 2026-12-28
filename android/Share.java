@@ -91,7 +91,7 @@ public final class Share extends Service {
         Notification n=new Notification.Builder(this,"sharing")
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setContentTitle(control?"手机屏幕共享中 · 允许远程操作":"手机屏幕共享中 · 仅查看")
-            .setContentText(host.split("\\.")[0]+"  ·  点此返回小窗")
+            .setContentText(host+"  ·  点此返回小窗")
             .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open)
             .addAction(new Notification.Action.Builder(null,"停止共享",stop).build()).build();
         if(Build.VERSION.SDK_INT>=29) startForeground(42,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
@@ -117,17 +117,17 @@ public final class Share extends Service {
                     }
                 }
             },main);
-            connect(i.getStringExtra("secret"),i.getStringExtra("ticket"));
+            connect(i.getStringExtra("secret"),i.getStringExtra("ticket"),i.getStringExtra("pin"));
             main.postDelayed(()->{if(!authenticated) finish("电脑连接超时");},15000);
             main.post(monitor);
         } catch(RuntimeException e) {finish("无法开始共享，请重新授权");}
         return START_NOT_STICKY;
     }
 
-    private void connect(String key,String ticket) {
+    private void connect(String key,String ticket,String pin) {
         Request request=new Request.Builder().url("wss://"+host+"/phone")
                 .header("Origin","https://"+host).build();
-        socket=client.newWebSocket(request,new WebSocketListener(){
+        socket=PrivateLink.client(client,host,pin).newWebSocket(request,new WebSocketListener(){
             @Override public void onOpen(WebSocket ws,Response r) {
                 try {
                     ws.send(new JSONObject().put("secret",key).put("ticket",ticket)
@@ -140,7 +140,7 @@ public final class Share extends Service {
                         code==4009?"已有手机共享":code==4008?"尝试过多，请稍后重试":"电脑已结束共享"));
             }
             @Override public void onFailure(WebSocket ws,Throwable t,Response r){
-                main.post(()->finish("共享已断开，请检查电脑端和 Tailscale"));
+                main.post(()->finish("共享已断开，请检查电脑端和组网连接"));
             }
             @Override public void onMessage(WebSocket ws,String data){
                 if(data.length()>2048) return;

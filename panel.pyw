@@ -13,18 +13,22 @@ import tkinter as tk
 from tkinter import filedialog, messagebox
 import qrcode
 from PIL import ImageTk
-from server import APK, ROOT, Access, Desk, identity
+from server import APK, ROOT, DATA, Access, Desk, identity
+import private_link
+import link_picker
 from phone_view import PhoneWindow
 import desk_tray
 from live_panel import LivePanel
 
 BG, CARD, FG, DIM, GREEN = "#0e1721", "#192735", "#eef6fb", "#afc0cd", "#68dfc4"
 FONT = "Microsoft YaHei UI"
+ROUTE = DATA / "connection.json"
 
 
 class Panel:
     def __init__(self, root, desk, tray=None):
         self.root, self.desk = root, desk
+        self.switching = False
         self.tray = tray
         self.background = False
         self.shown_hint = False
@@ -55,10 +59,14 @@ class Panel:
         label(outer, "小窗   /   双向远程桌面    "+updates.VERSION, 16, bold=True)
         self.mobile = PhoneWindow(root, desk)
         self.status = label(outer, "正在启动…", 11, GREEN, True)
-        label(outer, "在手机上打开小窗，或用浏览器访问下方地址", color=DIM)
+        row = tk.Frame(outer,bg=BG)
+        row.pack(fill="x",pady=4)
+        button(row, "连接方式", self.choose_link)
+        label(row, "蒲公英 / 内网  ·  请用安卓小窗扫码" if desk.link else
+              "Tailscale  ·  手机 App 或浏览器", color=DIM)
         url = tk.Entry(outer, font=("Consolas", 11), width=max(44, len(desk.url)+1),
                        readonlybackground=CARD, fg=FG, relief="flat")
-        url.insert(0, desk.url)
+        url.insert(0, desk.link.address if desk.link else desk.url)
         url.configure(state="readonly")
         url.pack(ipady=8, fill="x", pady=(2, 10))
 
@@ -111,6 +119,25 @@ class Panel:
         root.bind("<Unmap>", lambda e: self.hide() if e.widget is root else None)
         root.bind("<Escape>", lambda e: self.hide())
         self.hide()
+
+    def choose_link(self):
+        def change(route):
+            d = self.desk
+            if d.viewer or d.phone or d.ai.worker or d.ai.pending:
+                messagebox.showinfo("连接方式","请先断开设备，并等待小窗任务及待发消息结束。",parent=self.root)
+                return False
+            if route == (d.link.route if d.link else None):
+                return True
+            try:
+                private_link.select(ROUTE,route)
+            except OSError as error:
+                messagebox.showerror("无法保存",str(error),parent=self.root)
+                return False
+            self.switching=True
+            self.stop()
+            return True
+        self.hide()
+        link_picker.choose(self.root,change)
 
     def revoke_ai(self):
         ai = self.desk.ai
@@ -434,9 +461,11 @@ class Panel:
             return
         self.installing = True
         self.install.config(text="收起二维码")
-        self.info.config(text="手机连接 Tailscale 后，用系统相机扫码下载 APK")
+        self.info.config(text="用系统相机扫码，从 GitHub 下载 APK" if self.desk.link else
+                         "手机连接 Tailscale 后，用系统相机扫码下载 APK")
         self.key.pack_forget()
-        self.display_qr(self.desk.url + "/MyDesk.apk")
+        self.display_qr(updates.BASE + "/latest/download/MyDesk.apk" if self.desk.link else
+                        self.desk.url + "/MyDesk.apk")
 
     def toggle(self):
         if self.desk.viewer:
@@ -447,7 +476,8 @@ class Panel:
         if self.reset_deadline:
             self.reset_deadline = 0
         ctypes.windll.user32.SetWindowDisplayAffinity(self.hwnd, 0x11)
-        link = self.desk.url + "/#" + self.desk.access.reveal()
+        base = "mydesk://" + self.desk.link.address if self.desk.link else self.desk.url
+        link = base + "/#" + self.desk.access.reveal()
         self.key.pack(fill="x", ipady=5)
         self.key.config(state="normal")
         self.key.insert(0, self.desk.access.keys["master"])
@@ -512,6 +542,14 @@ class Panel:
         self.root.update()
 
 
+def create_desk():
+    route = private_link.selected(ROUTE)
+    if route:
+        link = private_link.Link(route,DATA)
+        return Desk(link.host,route[0],Access(DATA/"private-access.dpapi"),link)
+    return Desk(*identity(), Access())
+
+
 def main():
     root = tk.Tk()
     root.withdraw()
@@ -525,23 +563,43 @@ def main():
             messagebox.showinfo(title, "服务已在运行，请从任务栏打开“小窗”。", parent=root)
         root.destroy()
         return
-    tray = None
-    try:
-        desk = Desk(*identity(), Access())
-        tray = desk_tray.Tray(ROOT / "desk.ico")
-        panel = Panel(root, desk, tray)
-        if "--tray" in sys.argv and tray.available:
-            panel.to_tray()
-        else:
-            root.deiconify()
-        root.update()
-        asyncio.run(desk.run(panel.tick))
-    except Exception as error:
-        messagebox.showerror(title, "远程桌面已停止。\n" + str(error), parent=root)
-    finally:
-        if tray:
-            tray.close()
-        root.destroy()
+    background = "--tray" in sys.argv
+    while True:
+        tray = None
+        reason = ""
+        try:
+            desk = create_desk()
+            tray = desk_tray.Tray(ROOT / "desk.ico")
+            panel = Panel(root, desk, tray)
+            if background and tray.available:
+                panel.to_tray()
+            else:
+                root.deiconify()
+            root.update()
+            asyncio.run(desk.run(panel.tick))
+            if not panel.switching:
+                break
+        except Exception as error:
+            reason = ("未找到 Tailscale，可直接选择蒲公英。" if isinstance(error,FileNotFoundError)
+                      else "连接不可用，请重新选择。"+str(error))
+        finally:
+            if tray:
+                tray.close()
+        background = False
+        root.withdraw()
+        for child in root.winfo_children():
+            child.destroy()
+        if reason:
+            retry = False
+            def save(route):
+                nonlocal retry
+                private_link.select(ROUTE,route)
+                retry = True
+                return True
+            root.wait_window(link_picker.choose(root,save,reason))
+            if not retry:
+                break
+    root.destroy()
 
 
 if __name__ == "__main__":

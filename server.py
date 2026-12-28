@@ -1,4 +1,4 @@
-"""Private, foreground-only Tailscale Serve endpoint."""
+"""Authenticated desktop sessions over Tailscale Serve or a selected private interface."""
 import asyncio
 from base64 import b32encode
 from collections import deque
@@ -19,6 +19,7 @@ import win32job
 import pywintypes
 import codex_history
 import codex_live
+import private_link
 from desktop import Camera, Controls
 from codex_tasks import CodexTasks, find_codex
 
@@ -121,8 +122,9 @@ class Access:
 
 
 class Desk:
-    def __init__(self, host, owner, access):
+    def __init__(self, host, owner, access, link=None):
         self.host, self.owner, self.access = host, owner, access
+        self.link = link
         self.url = "https://" + host
         self.viewer = None
         self.ai = CodexTasks(proxy_job, access, [host, owner])
@@ -143,6 +145,12 @@ class Desk:
 
     def handle_http(self, ws, request):
         h = request.headers
+        if self.link:
+            if (request.path in ("/session", "/phone") and
+                    h.get_all("Host") == [self.host] and h.get_all("Origin") == [self.url]
+                    and private_link.private(ws.remote_address[0])):
+                return None
+            return ws.respond(403, "Private app endpoint")
         if (h.get_all("Host") != [self.host] or
                 h.get_all("Tailscale-User-Login") != [self.owner]):
             return ws.respond(403, "Access denied")
@@ -250,7 +258,8 @@ class Desk:
                 self.failures.append(now)
                 return await ws.close(4001, "Invalid key")
             self.viewer = ws
-            self.peer = ws.request.headers.get("X-Forwarded-For", "Tailscale")[:45]
+            self.peer = (ws.remote_address[0] if self.link else
+                         ws.request.headers.get("X-Forwarded-For", "Tailscale")[:45])
             self.share_ticket = secrets.token_urlsafe(32)
             self.ai_open = data.get("aiOnly") is True or (
                 data.get("preferAI") is True and bool(self.ai.projects))
@@ -378,20 +387,26 @@ class Desk:
             await asyncio.gather(*tasks, return_exceptions=True)
             await loop.run_in_executor(self.pool, camera.close)
 
-    async def run(self, tick):
+    @contextlib.asynccontextmanager
+    async def transport(self):
+        options = dict(origins=[self.url], process_request=self.handle_http, compression=None,
+                       server_header=None, max_size=2**21, max_queue=3, close_timeout=1,
+                       ping_interval=12, ping_timeout=12)
+        if self.link:
+            if self.link.route not in private_link.interfaces():
+                raise RuntimeError("组网地址已变化，请重新选择。")
+            async with websockets.serve(self.session, self.link.ip, private_link.PORT,
+                                        ssl=self.link.context, ssl_handshake_timeout=8, **options):
+                yield None
+            return
         config = tailscale("serve", "status")
         if any(str(PORT) in c.get("TCP", {}) or c.get("AllowFunnel", {}).get(self.host)
                for c in [config, *config.get("Foreground", {}).values()]):
             raise RuntimeError("9443 端口已使用，请查看已打开的面板或 Tailscale 配置。")
-        async with websockets.serve(self.session, "127.0.0.1", 0, origins=[self.url],
-                                    process_request=self.handle_http, compression=None,
-                                    server_header=None, max_size=2**21, max_queue=3, close_timeout=1,
-                                    ping_interval=12, ping_timeout=12) as server:
+        async with websockets.serve(self.session, "127.0.0.1", 0, **options) as server:
             port = server.sockets[0].getsockname()[1]
             with subprocess.Popen([TS, "serve", f"--https={PORT}", str(port)],
                                   creationflags=NO_WINDOW, stdin=subprocess.DEVNULL) as proxy:
-                monitor = asyncio.create_task(codex_live.watch(
-                    self.ai, lambda:self.ai_open or self.ai.monitor_open, find_codex))
                 try:
                     job = proxy_job(proxy)
                     for attempt in range(12):
@@ -404,11 +419,26 @@ class Desk:
                             break
                     else:
                         raise RuntimeError("Tailscale Serve 启动失败，请检查连接后重试。")
+                    yield proxy
+                finally:
+                    proxy.terminate()
+
+    async def run(self, tick):
+        try:
+            async with self.transport() as proxy:
+                monitor = asyncio.create_task(codex_live.watch(
+                    self.ai, lambda:self.ai_open or self.ai.monitor_open, find_codex))
+                check_at = time.monotonic()+4
+                try:
                     while not self.stop:
                         if self.ai.pending and time.monotonic() >= self.ai.pending["until"]:
                             self.ai.cancel()
-                        if proxy.poll() is not None:
+                        if proxy and proxy.poll() is not None:
                             raise RuntimeError("Tailscale 连接已终止，请重启服务。")
+                        if self.link and time.monotonic() >= check_at:
+                            if self.link.route not in await asyncio.to_thread(private_link.interfaces):
+                                raise RuntimeError("所选网卡已断开或地址已变化，请重新连接组网。")
+                            check_at = time.monotonic()+4
                         if self.inputs.dragging and time.monotonic() - self.inputs.last_move > 6:
                             with contextlib.suppress(OSError):
                                 self.inputs.release()
@@ -422,5 +452,5 @@ class Desk:
                     if self.ai.worker:
                         await self.ai.worker
                     self.drop_phone()
-                    proxy.terminate()
-        self.pool.shutdown()
+        finally:
+            self.pool.shutdown()

@@ -28,7 +28,8 @@ public final class Main extends Activity {
     private Button connect, toggle, drag;
     private Button sharing;
     private EditText address;
-    private String host="";
+    private String host="",pin="";
+    private boolean direct;
     private Updater updater;
     private String ticket="", pendingSecret="";
     private boolean allowInput;
@@ -67,13 +68,28 @@ public final class Main extends Activity {
     private int quality=1;
     private AlertDialog typing;
     private Toast toast;
-    private final Runnable deadline = () -> {if (!live && session!=null) leave("连接超时，请检查两端的 Tailscale");};
+    private final Runnable deadline = () -> {if (!live && session!=null) leave(direct?
+            "连接超时，请检查蒲公英组网、电脑虚拟 IP 和防火墙":"连接超时，请检查两端的 Tailscale");};
+
+    private void profile(boolean useDirect) {
+        direct=useDirect;
+        prefs=getSharedPreferences(direct?"private_link":"private",MODE_PRIVATE);
+        host=prefs.getString("host","");
+        pin=direct?prefs.getString("pin",""):"";
+        if(host.isEmpty()) prefs.edit().remove("device").apply();
+    }
+    private void switchProfile(boolean useDirect) {
+        if(direct==useDirect) return;
+        if(session!=null || Share.running()) {note("请先断开连接和手机共享");return;}
+        profile(useDirect);
+        getSharedPreferences("network",MODE_PRIVATE).edit().putBoolean("direct",direct).apply();
+        login("");
+    }
+    private String computer(){return direct?host.split(":")[0]:host.split("\\.")[0];}
 
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
-        prefs=getSharedPreferences("private",MODE_PRIVATE);
-        host=prefs.getString("host","");
-        if(host.isEmpty()) prefs.edit().remove("device").apply();
+        profile(getSharedPreferences("network",MODE_PRIVATE).getBoolean("direct",false));
         updater=new Updater(this);
         root=new FrameLayout(this);
         root.setBackgroundColor(BG);
@@ -155,16 +171,23 @@ public final class Main extends Activity {
         brand.addView(label("  小窗   /   远程桌面",16,MINT,true));
         card.addView(brand);
         add(card,label("电脑与手机互控",25,WHITE,true),22);
-        add(card,label("Tailscale   ·   "+updater.current,14,DIM,false),6);
+        add(card,label("连接方式   ·   "+updater.current,14,DIM,false),6);
+        LinearLayout routes=stack(true);
+        routes.addView(button("Tailscale",!direct,()->switchProfile(false)),new LinearLayout.LayoutParams(0,WRAP,1));
+        LinearLayout.LayoutParams second=new LinearLayout.LayoutParams(0,WRAP,1);
+        second.leftMargin=dp(7);
+        routes.addView(button("蒲公英 / 内网",direct,()->switchProfile(true)),second);
+        add(card,routes,10);
         device=Vault.load(prefs);
         boolean paired=!device.isEmpty();
         address=new EditText(this);
         address.setTextSize(14); address.setTextColor(WHITE);address.setHintTextColor(DIM);
-        address.setHint("扫码或填写电脑的 Tailscale 网址");
+        address.setHint(direct?"扫码或粘贴电脑地址和指纹":"扫码或填写电脑的 Tailscale 网址");
         address.setSingleLine();address.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
-        address.setText(host);address.setEnabled(!paired && !Share.running());
+        address.setText(host+(direct && !pin.isEmpty()?"@"+pin:""));address.setEnabled(!paired && !Share.running());
         address.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         add(card,address,8);
+        if(direct && paired) address.setVisibility(View.GONE);
         secret=new EditText(this);
         secret.setTextSize(16); secret.setSingleLine();
         secret.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -178,7 +201,7 @@ public final class Main extends Activity {
         if (!paired) {
             add(card,secret,22); add(card,remember,7);
             add(card,button("扫码配对",true,this::requestScan),10);
-        } else add(card,label("已配对 · "+host.split("\\.")[0],15,MINT,false),16);
+        } else add(card,label("已配对 · "+computer(),15,MINT,false),16);
         boolean aiFirst=paired && prefs.getBoolean("lastAI",false);
         connect=button("控制电脑",paired && !aiFirst,this::authenticate);
         Button aiConnect=button("Codex 任务",aiFirst,()->authenticate(true));
@@ -189,10 +212,11 @@ public final class Main extends Activity {
         add(card,sharing,10);
         if(paired) add(card,button("清除配对",false,()->{
             if(Share.running()) stopService(new Intent(this,Share.class));
-            prefs.edit().remove("device").remove("host").remove("lastAI").apply();host="";login("已清除本机凭据");
+            prefs.edit().remove("device").remove("host").remove("lastAI").remove("pin").apply();host=pin="";login("已清除当前连接方式的凭据");
         }),10);
         error=label(message,14,RED,false); add(card,error,12);
-        add(card,label("使用同一 Tailscale 账号。首次共享请先输入电脑密钥，或扫码连接后从工具栏点「共享手机」。",13,DIM,false),6);
+        add(card,label(direct?"两端先加入同一蒲公英网络。电脑在「连接方式」选择虚拟 IP，再用小窗扫描配对码。只扫自己电脑上显示的码。":
+            "使用同一 Tailscale 账号。首次共享请先输入电脑密钥，或扫码连接后从工具栏点「共享手机」。",13,DIM,false),6);
         Button update=button("检查更新",false,()->{
             if(session!=null || Share.running()) {note("请先断开连接再更新");return;}
             updater.click();
@@ -204,6 +228,17 @@ public final class Main extends Activity {
     private boolean selectHost(String input) {
         String value=input.trim().toLowerCase(java.util.Locale.ROOT)
                 .replaceFirst("^https://","").replaceFirst("/$","");
+        if(direct) {
+            if(!PrivateLink.valid(value)){note("请扫描电脑上的蒲公英配对码，或粘贴完整地址和指纹");return false;}
+            if(!value.equals(host+"@"+pin) && (live || Share.running() || !device.isEmpty())) {
+                note("请先断开并清除当前方式的配对");return false;
+            }
+            String[] parts=value.split("@");
+            host=parts[0]; pin=parts[1];
+            address.setText(value);
+            prefs.edit().putString("host",host).putString("pin",pin).apply();
+            return true;
+        }
         if(!value.endsWith(":9443")) value+=":9443";
         if(!value.matches("[a-z0-9][a-z0-9-]{0,62}\\.[a-z0-9][a-z0-9-]{0,62}\\.ts\\.net:9443")){
             note("请扫码或输入电脑面板上的完整 HTTPS 网址");return false;
@@ -230,7 +265,7 @@ public final class Main extends Activity {
             return;
         }
         boolean ready=Touch.available();
-        new AlertDialog.Builder(this).setTitle("共享手机给 "+host.split("\\.")[0])
+        new AlertDialog.Builder(this).setTitle("共享手机给 "+computer())
             .setMessage("电脑将看到手机画面，包括通知和私人内容。可在小窗或通知栏停止。远程操作请选择「整个屏幕」。\n\n"+
                 (ready?"选择允许操作后，本次共享还可接受电脑的点击、滑动和系统导航。":
                 "如需电脑操作手机，请到系统无障碍设置开启「小窗 · 远程触控」，返回后再次选择共享。仅看屏幕无需开启。"))
@@ -278,6 +313,7 @@ public final class Main extends Activity {
         if(code==4) {
             if(result==RESULT_OK && data!=null && !Share.running()) {
                 Intent start=new Intent(this,Share.class).putExtra("permission",data).putExtra("host",host)
+                    .putExtra("pin",pin)
                     .putExtra("secret",pendingSecret).putExtra("ticket",ticket).putExtra("gestures",allowInput);
                 try {startForegroundService(start);}
                 catch(RuntimeException e) {note("系统未允许共享，请回到小窗重试");}
@@ -287,10 +323,13 @@ public final class Main extends Activity {
         }
         if(code==1 && result==RESULT_OK && data!=null) {
             String link=data.getStringExtra("qr");
-            if(link!=null && link.matches("https://[a-zA-Z0-9.-]+:9443/#[A-Za-z0-9_-]{32}")
+            if(direct && link!=null && link.matches("mydesk://[0-9.]+:9444@[a-f0-9]{64}/#[A-Za-z0-9_-]{32}")
+                    && selectHost(link.substring("mydesk://".length(),link.indexOf("/#"))))
+                connect(link.substring(link.indexOf('#')+1),false,true);
+            else if(!direct && link!=null && link.matches("https://[a-zA-Z0-9.-]+:9443/#[A-Za-z0-9_-]{32}")
                     && selectHost(link.substring(0,link.indexOf("/#"))))
                 connect(link.substring(link.indexOf('#')+1),false,true);
-            else error.setText("请扫描本机的配对码，安装码仅用于下载");
+            else error.setText("请选对连接方式，再扫描电脑上的配对码");
         }
     }
     private void authenticate() {
@@ -321,7 +360,10 @@ public final class Main extends Activity {
         Request request=new Request.Builder().url("wss://"+host+"/session")
             .header("Origin","https://"+host).build();
         handler.postDelayed(deadline,15000);
-        session=client.newWebSocket(request,new WebSocketListener(){
+        OkHttpClient transport;
+        try {transport=PrivateLink.client(client,host,pin);}
+        catch(RuntimeException e){leave("无法建立加密连接，请重新配对");return;}
+        session=transport.newWebSocket(request,new WebSocketListener(){
             @Override public void onOpen(WebSocket ws,Response response) {
                 ws.send(json("secret",key,"remember",save,"aiOnly",aiOnly,"preferAI",scan));
             }
@@ -373,7 +415,7 @@ public final class Main extends Activity {
                 ws.close(1000,null); ended(ws,code);
             }
             @Override public void onFailure(WebSocket ws,Throwable t,Response response) {
-                ended(ws,response==null?0:response.code());
+                ended(ws,direct && t instanceof javax.net.ssl.SSLException ? 495 : response==null?0:response.code());
             }
         });
     }
@@ -384,8 +426,9 @@ public final class Main extends Activity {
             leave(code==4001?"配对码过期或密钥无效，请重试":
                 code==4003?"电脑端已断开连接":code==4008?"请稍等一分钟再试":
                 code==4009?"已有设备连接，请先断开原设备":
-                code==403?"请检查两端 Tailscale 账号是否相同":
-                code==1000?"连接已结束":"连接失败，请检查 Tailscale 和电脑端服务");
+                code==495?"电脑身份验证失败。请核对电脑地址和系统时间，确认无误后重新扫码":
+                code==1000?"连接已结束":direct?"请检查蒲公英组网、电脑虚拟 IP 和防火墙":
+                code==403?"请检查两端 Tailscale 账号是否相同":"连接失败，请检查 Tailscale 和电脑端服务");
         });
     }
     private void leave(String message) {
