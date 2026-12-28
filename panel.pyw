@@ -16,6 +16,7 @@ from PIL import ImageTk
 from server import APK, ROOT, Access, Desk, identity
 from phone_view import PhoneWindow
 import desk_tray
+from live_panel import LivePanel
 
 BG, CARD, FG, DIM, GREEN = "#0e1721", "#192735", "#eef6fb", "#afc0cd", "#68dfc4"
 FONT = "Microsoft YaHei UI"
@@ -86,6 +87,8 @@ class Panel:
         ai_row.pack(fill="x", pady=(8, 2))
         self.manager = None
         self.ai_button = button(ai_row, "Codex 项目", self.manage_ai, True)
+        self.monitor = LivePanel(root, desk.ai)
+        button(ai_row, "实时对话", self.monitor.open)
         self.ai_stop = button(ai_row, "停止任务", desk.ai.cancel)
         self.revoke = button(ai_row, "撤销全部授权", self.revoke_ai)
         self.ai_status = label(outer, "", 9, DIM)
@@ -130,7 +133,7 @@ class Panel:
 
     def manage_ai(self):
         ai = self.desk.ai
-        if self.desk.viewer or ai.worker:
+        if self.desk.viewer or ai.worker or ai.pending:
             return
         if self.manager:
             self.manager.lift()
@@ -231,7 +234,7 @@ class Panel:
             filter_rows()
 
         def change(write=None):
-            if self.desk.viewer or ai.worker:
+            if self.desk.viewer or ai.worker or ai.pending:
                 return
             try:
                 if write in (None, "history"):
@@ -275,7 +278,7 @@ class Panel:
 
     def update_click(self):
         if self.pending:
-            if self.desk.ai.worker:
+            if self.desk.ai.worker or self.desk.ai.pending:
                 self.update_button.config(text="等待任务结束后更新")
                 return
             if self.desk.viewer or self.desk.phone:
@@ -329,6 +332,7 @@ class Panel:
 
     def to_tray(self):
         self.close_manager()
+        self.monitor.close()
         if not self.tray or not self.tray.available:
             self.stop()
             return
@@ -376,6 +380,8 @@ class Panel:
             status.append("Codex 任务页" if d.ai_open else "电脑正被控制" if d.control else "电脑屏幕共享中")
         if d.ai.worker:
             status.append("Codex 执行中")
+        if d.ai.pending:
+            status.append("有消息待发送")
         if d.phone:
             status.append("手机已连接")
         description = " · ".join(status) or "服务已开启，等待连接"
@@ -468,6 +474,7 @@ class Panel:
         if self.background:
             self.root.update()
             return
+        self.monitor.tick()
         shared = d.phone is not None
         for b in (self.view_phone, self.end_phone):
             b.config(state="normal" if shared else "disabled")
@@ -487,9 +494,10 @@ class Panel:
             self.ai_revision = (ai.revision, live)
             count = len(ai.projects)
             self.ai_button.config(text=f"Codex 项目 ({count})" if count else "Codex 项目",
-                                  state="disabled" if live or ai.worker else "normal")
+                                  state="disabled" if live or ai.worker or ai.pending else "normal")
             self.revoke.config(state="normal" if count else "disabled")
-            self.ai_stop.config(state="normal" if ai.worker and not ai.stopping else "disabled")
+            self.ai_stop.config(text="撤回消息" if ai.pending else "停止任务",
+                                state="normal" if ai.pending or (ai.worker and not ai.stopping) else "disabled")
             mode = "允许修改" if ai.writable else "只读"
             self.ai_status.config(text=(f'{ai.projects[ai.selected]["name"]} · {mode} · {ai.status}' if count else
                 "请断开设备后在本机添加项目。" if live else "首次添加后，直接在手机或网页上切换项目。"),

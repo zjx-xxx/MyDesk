@@ -61,11 +61,12 @@
       <select id="aiChoices" aria-label="切换已授权项目" disabled></select>
     </div>
     <div id="chatTools" class="aiBar" hidden>
+      <button id="chatLive" class="accent" hidden>进行中</button>
       <button id="chatHistory">历史对话</button><button id="chatNew">新对话</button>
       <button id="chatEarlier" hidden>更早消息</button><button id="chatLatest" hidden>回到最新</button>
     </div>
     <dialog id="chatPicker">
-      <div class="aiBar"><strong>历史对话</strong><button id="chatClose">关闭</button></div>
+      <div class="aiBar"><strong id="chatHeading">历史对话</strong><button id="chatClose">关闭</button></div>
       <input type="search" id="chatSearch" placeholder="搜索对话标题" aria-label="搜索对话标题">
       <div id="chatList"></div>
     </dialog>

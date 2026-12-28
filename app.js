@@ -67,6 +67,7 @@ new ResizeObserver(fit).observe($('surface'));
 screenImg.onload = () => {fit(); URL.revokeObjectURL(screenImg.src); send({op:'ack'})};
 screenImg.onerror = () => {if (screenImg.hasAttribute('src')) send({op:'ack'})};
 let aiId = '', projectKey = '', submitted = false, conversation = '', draftKey = '';
+let activeTurn = '', running = [], operate = false;
 const drafts = new Map();
 function browse(op,tid='') {
   $('chatHistory').disabled = true;
@@ -80,6 +81,7 @@ function browse(op,tid='') {
 }
 $('chatNew').onclick = () => browse('aiNew');
 $('chatHistory').onclick = () => browse('aiThreads');
+$('chatLive').onclick = () => pickChat({id:aiId,threads:running,live:true});
 $('chatEarlier').onclick = () => browse('aiEarlier');
 $('chatLatest').onclick = () => browse('aiLatest');
 $('chatClose').onclick = () => $('chatPicker').close();
@@ -89,6 +91,7 @@ $('chatSearch').oninput = e => {
 };
 function pickChat(msg) {
   if (msg.id !== aiId || $('ai').hidden) return;
+  $('chatHeading').textContent = msg.live ? '进行中的电脑任务' : '历史对话';
   $('chatHistory').disabled = false;
   $('chatHistory').textContent = '历史对话';
   $('chatSearch').value = '';
@@ -96,12 +99,12 @@ function pickChat(msg) {
   if (!msg.threads.length) $('chatList').textContent = '当前项目还没有本地对话';
   for (const row of msg.threads) {
     const button = document.createElement('button'), date = document.createElement('small');
-    button.textContent = row.title;
+    button.textContent = (msg.live ? row.name+' · ' : row.active ? '进行中 · ' : '') + row.title;
     date.textContent = row.date;
     button.append(date);
     button.onclick = () => {
       $('chatPicker').close();
-      if (aiId === msg.id) browse('aiRead',row.id);
+      if (aiId === msg.id) browse(msg.live?'aiFollow':'aiRead',row.id);
     };
     $('chatList').append(button);
   }
@@ -126,14 +129,25 @@ function aiMode(on) {
   }
   submitted = false;
   aiId = '';
+  activeTurn = '';
+  running = [];
+  operate = false;
+  $('backAI').textContent = '看桌面';
 }
 function showTask(task,error) {
   if ($('ai').hidden) return;
-  if (submitted && !error && task.id !== aiId && task.prompt === $('aiInput').value.trim()) $('aiInput').value = '';
+  const input = $('aiInput').value.trim();
+  if (submitted && !error && ((task.id !== aiId && task.prompt === input) ||
+      (task.queued && task.queued === input))) $('aiInput').value = '';
   submitted = false;
   aiId = task.id;
   const choices = task.choices || [];
   conversation = task.conversation || '';
+  activeTurn = task.activeTurn || '';
+  running = task.running || [];
+  const blocked = !!(task.busy || task.queued);
+  operate = !!(conversation && task.liveSync);
+  $('backAI').textContent = operate?'操作 Codex':'看桌面';
   const nextKey = task.selected+'/'+conversation;
   if (draftKey !== nextKey) {
     if (draftKey) drafts.set(draftKey,$('aiInput').value);
@@ -147,9 +161,12 @@ function showTask(task,error) {
     $('chatPicker').close();
     $('chatList').replaceChildren();
   }
-  $('chatTools').hidden = !task.chatAllowed;
+  $('chatTools').hidden = !task.chatAllowed && !running.length;
+  $('chatLive').hidden = !running.length;
+  $('chatLive').textContent = '进行中 '+running.length;
+  $('chatNew').hidden = $('chatHistory').hidden = !task.chatAllowed;
   $('chatHistory').textContent = '历史对话';
-  for (const b of $('chatTools').children) b.disabled = task.busy;
+  for (const b of $('chatTools').children) b.disabled = blocked;
   $('chatEarlier').hidden = !task.earlier;
   $('chatLatest').hidden = !task.older;
   const select = $('aiChoices');
@@ -157,22 +174,29 @@ function showTask(task,error) {
   select.replaceChildren(...options);
   if (!options.length) select.add(new Option('尚未授权项目',''));
   select.value = projectKey;
-  select.disabled = task.busy || choices.length < 2;
+  select.disabled = blocked || choices.length < 2;
   let status = task.older ? '回到最新后可继续' : task.status;
   if (task.title) status += '  ·  '+task.title;
   if (!task.chatAllowed) status += '  ·  历史对话需在电脑端开启';
+  if (task.queued) status = '待发送 · '+task.queued+'  ·  '+status;
+  if (task.syncError) status = '实时同步中断，重试中 · '+status;
   $('aiState').textContent = error || (task.project ? status : '请先断开连接，在电脑端「Codex 项目」中添加项目。');
-  $('aiStart').disabled = !task.project || task.busy || task.older;
+  $('aiStart').disabled = !task.project || blocked || task.older;
   $('aiInput').disabled = !!task.older;
-  $('aiStart').textContent = conversation?'继续发送':'发送任务';
-  $('aiInput').placeholder = conversation?'继续这段对话…':'输入新任务';
-  $('aiStop').disabled = !task.busy;
+  $('aiStart').textContent = activeTurn?'完成后发送':conversation?'继续发送':'发送任务';
+  $('aiInput').placeholder = activeTurn?'本轮正常完成后继续，最多等待 30 分钟':conversation?'继续这段对话…':'输入新任务';
+  $('aiStop').disabled = !blocked && !activeTurn;
+  $('aiStop').textContent = task.queued?'撤回':activeTurn?'操作':'停止';
+  $('aiStop').onclick = activeTurn && !task.queued ? operateCodex : () => send({op:'aiStop',id:aiId});
   if ($('aiPrompt').textContent !== task.prompt) $('aiLog').scrollTop = 0;
   $('aiPrompt').textContent = task.prompt;
   $('aiOutput').textContent = task.output;
   if ($('chatPast').textContent !== task.past) {
+    const log = $('aiLog');
+    const follow = log.scrollTop + log.clientHeight >= log.scrollHeight-50;
     $('chatPast').textContent = task.past;
-    $('aiLog').scrollTop = task.older ? 0 : $('aiLog').scrollHeight;
+    if (task.older) log.scrollTop = 0;
+    else if (follow || !activeTurn) log.scrollTop = log.scrollHeight;
   }
 }
 $('aiChoices').onchange = e => {
@@ -181,14 +205,21 @@ $('aiChoices').onchange = e => {
   send({op:'aiSelect',id:aiId,project:e.target.value});
 };
 $('openAI').onclick = () => {aiMode(true); send({op:'aiOpen'})};
-$('backAI').onclick = () => {aiMode(false); send({op:'aiClose'})};
+function operateCodex() {
+  if (confirm('打开这段对话、显示电脑主屏并开启控制？核对对话后可在 Codex 中补充指令、处理确认或停止任务。'))
+    send({op:'aiOperate',id:aiId,project:projectKey,conversation});
+}
+$('backAI').onclick = () => {
+  if (operate) return operateCodex();
+  aiMode(false); send({op:'aiClose'});
+};
 $('leaveAI').onclick = () => socket?.close(1000);
 $('aiForm').onsubmit = e => {
   e.preventDefault();
   const prompt = $('aiInput').value.trim();
   if (!prompt || $('aiStart').disabled) return;
   submitted = $('aiStart').disabled = $('aiChoices').disabled = true;
-  send({op:'aiStart', id:aiId, project:projectKey, conversation, prompt});
+  send({op:activeTurn?'aiQueue':'aiStart', id:aiId, project:projectKey, conversation, turn:activeTurn, prompt});
 };
 $('aiStop').onclick = () => send({op:'aiStop', id:aiId});
 $('login').onsubmit = e => {
@@ -232,6 +263,11 @@ $('login').onsubmit = e => {
       aiMode(aiOnly);
       send({op:'quality', value:Number($('quality').value)});
       if (document.hidden) send({op:'pause',value:true});
+    } else if (msg.operate && !$('ai').hidden && !document.hidden) {
+      aiMode(false);
+      send({op:'aiClose'});
+      mode(true);
+      send({op:'control',value:true});
     } else if (msg.threads) {
       pickChat(msg);
     } else if (msg.ai) {

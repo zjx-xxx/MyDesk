@@ -16,8 +16,8 @@ class HistoryError(ValueError):
 
 
 @contextlib.asynccontextmanager
-async def reader(exe, attach_job):
-    async with asyncio.timeout(25):
+async def reader(exe, attach_job, lifetime=25):
+    async with asyncio.timeout(lifetime):
         proc = await asyncio.create_subprocess_exec(
             str(exe), "app-server", "--stdio", cwd=Path.home(),
             creationflags=subprocess.CREATE_NO_WINDOW, stdin=asyncio.subprocess.PIPE,
@@ -116,12 +116,12 @@ async def conversations(call, folder):
             if visible(t, folder)]
 
 
-async def verify(call, folder, tid):
+async def verify(call, folder, tid, *, reading=False):
     if isinstance(tid, str) and ID.fullmatch(tid):
         result = await call("thread/list", cwd=str(folder), includedThreadIds=[tid], **filters())
         for item in result["data"]:
             if item["id"] == tid and visible(item, folder):
-                if item.get("status", {}).get("type") == "active":
+                if not reading and item.get("status", {}).get("type") == "active":
                     raise HistoryError("该对话正在运行，请稍后再试")
                 return summary(item)
     raise HistoryError("该对话不在当前项目中，或已归档，请刷新列表")
@@ -141,7 +141,7 @@ def messages(turns):
 
 
 async def read_page(call, folder, tid, cursor=None):
-    info = await verify(call, folder, tid)
+    info = await verify(call, folder, tid, reading=True)
     result = await call("thread/turns/list", threadId=tid, itemsView="summary",
                         sortDirection="desc", limit=10, cursor=cursor)
     return info["title"], messages(result["data"]), result.get("nextCursor")

@@ -58,6 +58,9 @@ public final class Main extends Activity {
     private AlertDialog chatsDialog;
     private HorizontalScrollView chatTools;
     private Button historyButton, newButton, earlierButton, latestButton;
+    private Button liveButton, operateButton;
+    private String activeTurn="";
+    private JSONArray runningChats=new JSONArray();
     private String conversation="", draftKey="";
     private boolean submitted, supportsAI;
     private String device;
@@ -341,6 +344,8 @@ public final class Main extends Activity {
                             if(aiOnly || o.optBoolean("aiOpen")) showAI(false);
                             else prefs.edit().putBoolean("lastAI",false).apply();
                             if(background) send("op","pause","value",true);
+                        } else if(o.optBoolean("operate") && aiPage!=null && !background) {
+                            backToDesktop();control(true);
                         } else if(o.has("threads") && aiPage!=null && o.optString("id").equals(aiId)) {
                             historyButton.setEnabled(true);historyButton.setText("历史对话");
                             pickChat(o.getJSONArray("threads"));
@@ -445,7 +450,7 @@ public final class Main extends Activity {
         aiPage.setPadding(dp(14),dp(8),dp(14),dp(10));
         LinearLayout header=stack(true);
         header.addView(label("Codex 任务",17,MINT,true),new LinearLayout.LayoutParams(0,WRAP,1));
-        tool(header,"看桌面",false,this::backToDesktop);
+        operateButton=tool(header,"看桌面",false,this::backToDesktop);
         tool(header,"断开",false,()->leave(""));
         aiPage.addView(header,FILL,WRAP);
         aiProject=button("正在获取项目…",false,()->{});
@@ -453,6 +458,7 @@ public final class Main extends Activity {
         aiProject.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         add(aiPage,aiProject,8);
         LinearLayout chats=stack(true);
+        liveButton=tool(chats,"进行中",true,()->pickChat(runningChats,true));
         historyButton=tool(chats,"历史对话",false,()->browse("aiThreads",""));
         newButton=tool(chats,"新对话",false,()->browse("aiNew",""));
         earlierButton=tool(chats,"更早消息",false,()->browse("aiEarlier",""));
@@ -484,7 +490,8 @@ public final class Main extends Activity {
             if(text.isEmpty()){note("请输入任务");return;}
             submitted=true;aiStart.setEnabled(false);aiProject.setEnabled(false);
             ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);
-            send("op","aiStart","id",aiId,"project",selectedProject,"conversation",conversation,"prompt",text);
+            send("op",activeTurn.isEmpty()?"aiStart":"aiQueue","id",aiId,"project",selectedProject,
+                 "conversation",conversation,"turn",activeTurn,"prompt",text);
         });
         aiStart.setEnabled(false);aiStop.setEnabled(false);
         add(aiPage,actions,8);
@@ -509,11 +516,15 @@ public final class Main extends Activity {
     }
 
     private void pickChat(JSONArray list) {
+        pickChat(list,false);
+    }
+    private void pickChat(JSONArray list,boolean running) {
         if(list.length()==0){note("当前项目还没有本地对话");return;}
         String[] rows=new String[list.length()];
         for(int i=0;i<rows.length;i++){
             JSONObject item=list.optJSONObject(i);
-            rows[i]=item.optString("title")+"\n"+item.optString("date");
+            rows[i]=(running?item.optString("name")+" · ":item.optBoolean("active")?"进行中 · ":"")+
+                    item.optString("title")+"\n"+item.optString("date");
         }
         String id=aiId;
         ArrayAdapter<String> adapter=new ArrayAdapter<String>(this,android.R.layout.simple_list_item_1,rows){
@@ -524,10 +535,21 @@ public final class Main extends Activity {
                 return line;
             }
         };
-        chatsDialog=new AlertDialog.Builder(this).setTitle("历史对话 · "+rows.length)
+        chatsDialog=new AlertDialog.Builder(this).setTitle((running?"进行中 · ":"历史对话 · ")+rows.length)
             .setAdapter(adapter,(d,pos)->{
-                if(aiPage!=null && aiId.equals(id)) browse("aiRead",list.optJSONObject(pos).optString("id"));
+                if(aiPage!=null && aiId.equals(id)) browse(running?"aiFollow":"aiRead",list.optJSONObject(pos).optString("id"));
             }).setNegativeButton("取消",null).show();
+    }
+
+    private void operateCodex() {
+        String id=aiId, tid=conversation;
+        new AlertDialog.Builder(this).setTitle("操作电脑上的 Codex")
+            .setMessage("将打开这段对话，显示电脑主屏并开启远程控制。请核对对话后，在 Codex 中补充指令、处理确认或停止任务。")
+            .setNegativeButton("取消",null).setNeutralButton("仅看桌面",(d,w)->{if(aiPage!=null) backToDesktop();})
+            .setPositiveButton("开启控制",(d,w)->{
+                if(aiPage!=null && id.equals(aiId) && tid.equals(conversation))
+                    send("op","aiOperate","id",aiId,"project",selectedProject,"conversation",tid);
+            }).show();
     }
 
     private void pickProject(JSONArray choices) {
@@ -552,14 +574,23 @@ public final class Main extends Activity {
 
     private void updateAI(JSONObject task,String error) {
         String project=task.optString("project"), prompt=task.optString("prompt"), id=task.optString("id");
-        if(submitted && error.isEmpty() && !id.equals(aiId) && prompt.equals(aiInput.getText().toString().trim()))
+        String queued=task.optString("queued");
+        if(submitted && error.isEmpty() && ((!id.equals(aiId) && prompt.equals(aiInput.getText().toString().trim()))
+                || (!queued.isEmpty() && queued.equals(aiInput.getText().toString().trim()))))
             aiInput.setText("");
         aiId=id;submitted=false;
         boolean busy=task.optBoolean("busy");
+        boolean pending=!queued.isEmpty(), blocked=busy || pending;
+        activeTurn=task.optString("activeTurn");
+        runningChats=task.optJSONArray("running");
+        if(runningChats==null) runningChats=new JSONArray();
         JSONArray choices=task.optJSONArray("choices");
         boolean multiple=choices!=null && choices.length()>1;
         String key=task.optString("selected");
         conversation=task.optString("conversation");
+        boolean operate=task.optBoolean("liveSync") && !conversation.isEmpty();
+        operateButton.setText(operate?"操作 Codex":"看桌面");
+        operateButton.setOnClickListener(v->{if(operate) operateCodex();else backToDesktop();});
         String draft=key+"/"+conversation;
         if(!draft.equals(draftKey)) {
             if(!draftKey.isEmpty()) aiDrafts.put(draftKey,aiInput.getText().toString());
@@ -574,16 +605,23 @@ public final class Main extends Activity {
             if(chatsDialog!=null) chatsDialog.dismiss();
         }
         aiProject.setText(project.isEmpty()?"尚未授权项目":projectLabel(task,project)+(multiple?"    ▾":""));
-        aiProject.setEnabled(multiple && !busy);
+        aiProject.setEnabled(multiple && !blocked);
         aiProject.setOnClickListener(multiple?v->pickProject(choices):null);
         boolean history=task.optBoolean("chatAllowed"), older=task.optBoolean("older");
-        chatTools.setVisibility(history?View.VISIBLE:View.GONE);
+        chatTools.setVisibility(history || runningChats.length()>0?View.VISIBLE:View.GONE);
+        liveButton.setVisibility(runningChats.length()>0?View.VISIBLE:View.GONE);
+        liveButton.setText("进行中 "+runningChats.length());
+        liveButton.setEnabled(!blocked);
+        historyButton.setVisibility(history?View.VISIBLE:View.GONE);
+        newButton.setVisibility(history?View.VISIBLE:View.GONE);
         historyButton.setText("历史对话");
-        for(Button b:new Button[]{historyButton,newButton,earlierButton,latestButton}) b.setEnabled(!busy);
+        for(Button b:new Button[]{historyButton,newButton,earlierButton,latestButton}) b.setEnabled(!blocked);
         earlierButton.setVisibility(task.optBoolean("earlier")?View.VISIBLE:View.GONE);
         latestButton.setVisibility(older?View.VISIBLE:View.GONE);
         String title=task.optString("title");
         String stateText=older?"浏览早期消息，回到最新后可继续":task.optString("status");
+        if(pending) stateText="待发送 · "+queued+"\n"+stateText;
+        if(task.optBoolean("syncError")) stateText="实时同步中断，重试中 · "+stateText;
         if(!title.isEmpty()) stateText+="  ·  "+title;
         if(!history && task.has("chatAllowed") && !project.isEmpty()) stateText+="  ·  历史对话需在电脑端开启";
         aiState.setText(project.isEmpty()?(choices==null?"请在电脑上开启 Codex 任务。":
@@ -592,17 +630,23 @@ public final class Main extends Activity {
         String log=task.optString("past");
         if(!prompt.isEmpty()) log+=(log.isEmpty()?"":"\n\n")+"你\n"+prompt+"\n\nCodex\n"+task.optString("output");
         if(!log.contentEquals(aiLog.getText())) {
-            aiLog.setText(log);
             ScrollView scroll=(ScrollView)aiLog.getParent();
-            scroll.post(()->scroll.fullScroll(older?View.FOCUS_UP:View.FOCUS_DOWN));
+            boolean follow=activeTurn.isEmpty() || aiLog.getHeight()-scroll.getScrollY()<=scroll.getHeight()+dp(48);
+            aiLog.setText(log);
+            if(follow || older) scroll.post(()->scroll.scrollTo(0,older?0:scroll.getChildAt(0).getHeight()));
         }
-        aiInput.setHint(conversation.isEmpty()?"输入新任务":"继续这段对话…");
+        aiInput.setHint(!activeTurn.isEmpty()?"本轮正常完成后继续，最多等待 30 分钟":conversation.isEmpty()?"输入新任务":"继续这段对话…");
         aiInput.setEnabled(!older);
-        aiStart.setText(conversation.isEmpty()?"发送任务":"继续发送");
-        aiStart.setEnabled(!project.isEmpty() && !busy && !older);
-        aiStop.setEnabled(busy);
+        aiStart.setText(!activeTurn.isEmpty()?"完成后发送":conversation.isEmpty()?"发送任务":"继续发送");
+        aiStart.setEnabled(!project.isEmpty() && !blocked && !older);
+        aiStop.setText(pending?"撤回":!activeTurn.isEmpty()?"操作":"停止");
+        aiStop.setEnabled(blocked || !activeTurn.isEmpty());
+        aiStop.setOnClickListener(v->{
+            if(!pending && !activeTurn.isEmpty()) operateCodex();
+            else send("op","aiStop","id",aiId);
+        });
         aiStart.setAlpha(aiStart.isEnabled()?1f:.45f);
-        aiStop.setAlpha(busy?1f:.45f);
+        aiStop.setAlpha(aiStop.isEnabled()?1f:.45f);
     }
 
     private void clearAI() {
@@ -610,6 +654,7 @@ public final class Main extends Activity {
         if(projectDialog!=null) projectDialog.dismiss();
         if(chatsDialog!=null) chatsDialog.dismiss();
         chatsDialog=null;chatTools=null;conversation=draftKey="";
+        activeTurn="";runningChats=new JSONArray();liveButton=operateButton=null;
         historyButton=newButton=earlierButton=latestButton=null;
         projectDialog=null;aiProject=null;selectedProject="";aiDrafts.clear();
         ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);

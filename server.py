@@ -18,8 +18,9 @@ import win32crypt
 import win32job
 import pywintypes
 import codex_history
+import codex_live
 from desktop import Camera, Controls
-from codex_tasks import CodexTasks
+from codex_tasks import CodexTasks, find_codex
 
 PORT = 9443
 TS = Path(os.environ["ProgramFiles"]) / "Tailscale" / "tailscale.exe"
@@ -326,7 +327,13 @@ class Desk:
                     ready.set()
                     if self.ai_open:
                         await send_ai()
-                elif op in ("aiThreads", "aiRead", "aiNew", "aiEarlier", "aiLatest") and self.ai_open:
+                elif op == "aiOperate" and self.ai_open:
+                    try:
+                        self.ai.open_desktop(data)
+                        await ws.send('{"operate":true}')
+                    except (OSError, ValueError):
+                        await send_ai("无法打开对应对话，可点「看桌面」手动打开 Codex")
+                elif op in ("aiThreads", "aiRead", "aiNew", "aiEarlier", "aiLatest", "aiFollow") and self.ai_open:
                     try:
                         threads = await self.ai.browse(data)
                         if self.viewer is not ws:
@@ -339,7 +346,7 @@ class Desk:
                         await send_ai(str(error))
                     except (OSError, ValueError, KeyError, TypeError, pywintypes.error):
                         await send_ai("未能读取对话，请检查电脑端 Codex CLI 后重试")
-                elif op in ("aiStart", "aiStop", "aiSelect") and self.ai_open:
+                elif op in ("aiStart", "aiStop", "aiSelect", "aiQueue") and self.ai_open:
                     await send_ai(self.ai.command(data))
                 elif op == "ack":
                     ready.set()
@@ -383,6 +390,8 @@ class Desk:
             port = server.sockets[0].getsockname()[1]
             with subprocess.Popen([TS, "serve", f"--https={PORT}", str(port)],
                                   creationflags=NO_WINDOW, stdin=subprocess.DEVNULL) as proxy:
+                monitor = asyncio.create_task(codex_live.watch(
+                    self.ai, lambda:self.ai_open or self.ai.monitor_open, find_codex))
                 try:
                     job = proxy_job(proxy)
                     for attempt in range(12):
@@ -396,6 +405,8 @@ class Desk:
                     else:
                         raise RuntimeError("Tailscale Serve 启动失败，请检查连接后重试。")
                     while not self.stop:
+                        if self.ai.pending and time.monotonic() >= self.ai.pending["until"]:
+                            self.ai.cancel()
                         if proxy.poll() is not None:
                             raise RuntimeError("Tailscale 连接已终止，请重启服务。")
                         if self.inputs.dragging and time.monotonic() - self.inputs.last_move > 6:
@@ -405,6 +416,8 @@ class Desk:
                         await asyncio.sleep(.016)
                 finally:
                     self.disconnect()
+                    monitor.cancel()
+                    await asyncio.gather(monitor, return_exceptions=True)
                     self.ai.disable()
                     if self.ai.worker:
                         await self.ai.worker
