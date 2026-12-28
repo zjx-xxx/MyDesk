@@ -340,7 +340,7 @@ public final class Main extends Activity {
                             }
                             supportsAI=o.optBoolean("codex");
                             if(aiOnly && !supportsAI){leave("请升级电脑端至 2.3.0 或更高版本");return;}
-                            live=true; desktop();
+                            live=true; desktop(o.optBoolean("fineWheel"));
                             if(aiOnly || o.optBoolean("aiOpen")) showAI(false);
                             else prefs.edit().putBoolean("lastAI",false).apply();
                             if(background) send("op","pause","value",true);
@@ -403,7 +403,7 @@ public final class Main extends Activity {
         h.setBackgroundColor(PANEL); row.setPadding(dp(7),dp(5),dp(1),dp(5));
         h.addView(row); return h;
     }
-    private void desktop() {
+    private void desktop(boolean fineWheel) {
         root.removeAllViews();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         LinearLayout page=stack(false), bar=stack(true);
@@ -411,7 +411,7 @@ public final class Main extends Activity {
         if(supportsAI) tool(bar,"Codex 任务",false,()->showAI(true));
         tool(bar,"旋转",false,()->screen.rotate());
         Button zoom=tool(bar,"放大",false,()->{});
-        zoom.setOnClickListener(v->{boolean z=screen.zoom();zoom.setText(z?"适应":"放大");if(z) note("双指移动查看放大区域");});
+        zoom.setOnClickListener(v->{boolean z=screen.zoom();zoom.setText(z?"适应":"放大");if(z) note(screen.enabled?"双指滚动，三指平移画面":"滑动查看放大区域");});
         tool(bar,"断开",false,()->leave(""));
         sharing=tool(bar,Share.running()?"停止共享":"共享手机",false,this::askShare);
         String[] levels={"省流","均衡","高清"};
@@ -420,6 +420,7 @@ public final class Main extends Activity {
         page.addView(strip(bar),FILL,WRAP);
         FrameLayout middle=new FrameLayout(this);
         screen=new Screen(this); middle.addView(screen);
+        screen.fineWheel=fineWheel;
         state=label("正在获取画面…",15,DIM,false); state.setGravity(Gravity.CENTER);
         middle.addView(state);
         page.addView(middle,new LinearLayout.LayoutParams(FILL,0,1));
@@ -428,6 +429,14 @@ public final class Main extends Activity {
         drag=tool(keys,"拖动",false,()->{screen.drag=!screen.drag;style(drag,screen.drag);});
         tool(keys,"右键",false,()->screen.pointer("right"));
         tool(keys,"双击",false,()->screen.pointer("double"));
+        Button stepped=tool(keys,"逐格滚动",false,()->{});
+        stepped.setOnClickListener(v->{
+            screen.cancel();
+            screen.stepped=!screen.stepped;
+            style(stepped,screen.stepped);
+            note(screen.stepped?"已切换到整格滚轮":"已恢复平滑滚动");
+        });
+        if(!fineWheel) stepped.setVisibility(View.GONE);
         String[][] actions={{"回车","Enter"},{"退格","Backspace"},{"Esc","Escape"},{"Tab","Tab"},
             {"复制","KeyC","ctrl"},{"粘贴","KeyV","ctrl"},{"切换窗口","Tab","alt"},{"Win","MetaLeft"},
             {"↑","ArrowUp"},{"↓","ArrowDown"},{"←","ArrowLeft"},{"→","ArrowRight"},{"Del","Delete"}};
@@ -673,7 +682,7 @@ public final class Main extends Activity {
         style(drag,false); tools.setVisibility(value?View.VISIBLE:View.GONE);
         toggle.setText(value?"停止控制":"开启控制");
         send("op","control","value",value);
-        if(value) note("轻点单击，长按右键，双指滚动");
+        if(value) note("双指滚动，轻触停下。放大后三指平移");
         else if(typing!=null) typing.dismiss();
     }
     private void text() {

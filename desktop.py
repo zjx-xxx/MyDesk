@@ -96,8 +96,15 @@ class Controls:
             keys = mods + [code]
             emit([key(v) for v in keys] + [key(v, True) for v in reversed(keys)])
         elif op == "wheel":
-            delta = max(-10, min(10, int(data["steps"]))) * 120
-            emit([Input(0, Event(mouse=Mouse(data=delta, flags=0x800)))])
+            if "delta" in data:
+                if type(data["delta"]) is not int:
+                    raise ValueError()
+                delta = max(-1200, min(1200, data["delta"]))
+            else:
+                delta = max(-10, min(10, int(data["steps"]))) * 120
+            flags = 0x1000 if data.get("horizontal") is True else 0x800
+            if delta:
+                emit([Input(0, Event(mouse=Mouse(data=delta, flags=flags)))])
         elif op in ("move", "down", "up", "click", "right", "double"):
             coords = []
             for i, field in enumerate(("x", "y")):

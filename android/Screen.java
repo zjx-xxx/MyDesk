@@ -1,6 +1,7 @@
 package net.mywindow.desk;
 
 import android.graphics.*;
+import android.os.SystemClock;
 import android.view.*;
 
 final class Screen extends View {
@@ -10,9 +11,11 @@ final class Screen extends View {
     private final int slop;
     private Bitmap frame;
     private int rotation;
-    private float zoom = 1, dx, dy, startX, startY, midX, midY, scroll;
-    private boolean pressed, moved, multi, holding;
-    boolean enabled, drag;
+    private float zoom = 1, dx, dy, startX, startY, midX, midY;
+    private boolean pressed, moved, multi, holding, tracking, pan, anchored;
+    private int first, second;
+    private final WheelGesture wheel = new WheelGesture();
+    boolean enabled, drag, fineWheel, stepped;
     float x = .5f, y = .5f;
     private final Runnable longPress = () -> {
         if (enabled && pressed && !moved && !multi && !holding) {
@@ -84,7 +87,11 @@ final class Screen extends View {
     }
 
     private boolean locate(MotionEvent e, boolean strict) {
-        float[] p = {e.getX(),e.getY()};
+        return locate(e.getX(),e.getY(),strict);
+    }
+
+    private boolean locate(float px,float py,boolean strict) {
+        float[] p = {px,py};
         inverse.mapPoints(p);
         float u = p[0]/frame.getWidth(), v = p[1]/frame.getHeight();
         if (strict && (u<0 || u>1 || v<0 || v>1)) return false;
@@ -94,8 +101,41 @@ final class Screen extends View {
     }
 
     void pointer(String op) {host.send("op",op,"x",x,"y",y);}
+    private void roll(int delta) {
+        if (delta==0 || !enabled || (wheel.horizontal && !fineWheel)) return;
+        if (!anchored) {
+            pointer("move");
+            anchored=true;
+        }
+        if (fineWheel) host.send("op","wheel","delta",delta,"horizontal",wheel.horizontal);
+        else host.send("op","wheel","steps",delta/120);
+    }
+
+    private final Runnable glide = new Runnable() {
+        public void run() {
+            if (!enabled || !wheel.coasting) return;
+            roll(wheel.tick(SystemClock.uptimeMillis()));
+            if (wheel.coasting) postOnAnimation(this);
+        }
+    };
+
+    private void sample(MotionEvent e,boolean begin) {
+        int a=e.findPointerIndex(first), b=e.findPointerIndex(second);
+        if (a<0 || b<0) return;
+        float[] p={e.getX(a),e.getY(a),e.getX(b),e.getY(b)};
+        Matrix unrotate=new Matrix();
+        unrotate.setRotate(-rotation);
+        unrotate.mapPoints(p);
+        float density=getResources().getDisplayMetrics().density;
+        for (int i=0;i<p.length;i++) p[i]/=density;
+        if (begin) wheel.begin(p[0],p[1],p[2],p[3],e.getEventTime(),fineWheel && !stepped);
+        else roll(wheel.move(p[0],p[1],p[2],p[3],e.getEventTime()));
+    }
+
     void cancel() {
         removeCallbacks(longPress);
+        removeCallbacks(glide);
+        wheel.coasting=tracking=pan=anchored=false;
         if (holding) pointer("up");
         multi = pressed = holding = moved = false;
     }
@@ -104,10 +144,11 @@ final class Screen extends View {
         if (frame == null) return false;
         int action = e.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
+            boolean stopping=wheel.coasting;
             cancel();
             startX = e.getX();
             startY = e.getY();
-            if (enabled && locate(e,true)) {
+            if (!stopping && enabled && locate(e,true)) {
                 pressed = true;
                 if (drag) {holding = true; pointer("down");}
                 else postDelayed(longPress,550);
@@ -117,21 +158,20 @@ final class Screen extends View {
             multi = true;
             midX = (e.getX(0)+e.getX(1))/2;
             midY = (e.getY(0)+e.getY(1))/2;
-            scroll = 0;
+            pan = zoom>1 && (!enabled || e.getPointerCount()==3);
+            if (enabled && e.getPointerCount()==2 && locate(midX,midY,true)) {
+                first=e.getPointerId(0);
+                second=e.getPointerId(1);
+                tracking=true;
+                sample(e,true);
+            }
         } else if (action == MotionEvent.ACTION_MOVE) {
-            if (multi && e.getPointerCount()==2) {
+            if (tracking && e.getPointerCount()==2) {
+                sample(e,false);
+            } else if (pan && e.getPointerCount()>=2) {
                 float mx = (e.getX(0)+e.getX(1))/2, my = (e.getY(0)+e.getY(1))/2;
-                if (zoom > 1) {
-                    dx += mx-midX; dy += my-midY;
-                    transform(); invalidate();
-                } else if (enabled) {
-                    scroll += my-midY;
-                    int steps = (int)(scroll/host.dp(24));
-                    if (steps!=0) {
-                        host.send("op","wheel","steps",steps);
-                        scroll -= steps*host.dp(24);
-                    }
-                }
+                dx += mx-midX; dy += my-midY;
+                transform(); invalidate();
                 midX = mx; midY = my;
             } else if (!multi && pressed) {
                 if (Math.hypot(e.getX()-startX,e.getY()-startY)>slop) moved = true;
@@ -144,7 +184,11 @@ final class Screen extends View {
                 startX = e.getX(); startY = e.getY();
                 transform(); invalidate();
             }
+        } else if (action == MotionEvent.ACTION_POINTER_UP) {
+            if (tracking && anchored && wheel.release(e.getEventTime())) postOnAnimation(glide);
+            tracking=pan=false;
         } else if (action == MotionEvent.ACTION_UP) {
+            if (multi) {multi=false; return true;}
             if (pressed && !multi) {
                 locate(e,false);
                 if (!holding && !moved) pointer("click");

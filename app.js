@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const screenImg = $('screen');
 let socket, active = false, saved = '', pair = location.hash.slice(1);
 let last = {x:0.5,y:0.5}, dragMode = false, pending = null;
-let timer, touchTimer, noticeTimer, zoomed = false;
+let timer, touchTimer, noticeTimer, zoomed = false, fineWheel = false;
 let turns = 0;
 if (pair) history.replaceState(null, '', '/');
 try {saved = localStorage.getItem('desk-device') || ''} catch {}
@@ -44,7 +44,7 @@ function mode(value) {
   $('hint').hidden = value;
   $('typing').hidden = true;
   $('words').value = '';
-  if (value) tip('轻点单击，长按右键，双指滚动');
+  if (value) tip('双指滚动，轻触停下。放大后三指平移');
 }
 function fit() {
   const box = $('surface');
@@ -244,6 +244,11 @@ $('login').onsubmit = e => {
     }
     const msg = JSON.parse(event.data);
     if (msg.ok) {
+      fineWheel = !!msg.fineWheel;
+      $('stepped').hidden = !fineWheel;
+      stepped = false;
+      $('stepped').classList.remove('chosen');
+      $('stepped').setAttribute('aria-pressed','false');
       clearTimeout(timer);
       opened = true;
       pair = $('secret').value = '';
@@ -307,11 +312,12 @@ $('control').onclick = () => {
 $('leave').onclick = () => socket?.close(1000);
 $('quality').onchange = e => send({op:'quality',value:Number(e.target.value)});
 $('zoom').onclick = () => {
+  cancelPointer();
   zoomed = !zoomed;
   $('surface').classList.toggle('zoom', zoomed);
   $('zoom').textContent = zoomed ? '适应' : '放大';
   if (zoomed) {
-    tip('双指移动查看放大区域');
+    tip(active ? '双指滚动，三指平移画面' : '滑动查看放大区域');
     const stage = $('stage');
     stage.scrollTo(stage.clientWidth/2, stage.clientHeight/2);
   }
@@ -339,8 +345,80 @@ function position(e) {
   return [{x:u,y:v},{x:v,y:1-u},{x:1-u,y:1-v},{x:1-v,y:u}][turns];
 }
 const points = new Map();
-let gesture, scroll = 0, moving;
+let gesture, moving, glideFrame, touchFrame, stepped=false;
+$('stepped').onclick = () => {
+  cancelPointer();
+  stepped = !stepped;
+  $('stepped').classList.toggle('chosen',stepped);
+  $('stepped').setAttribute('aria-pressed',String(stepped));
+  tip(stepped ? '已切换到整格滚轮' : '已恢复平滑滚动');
+};
+function stopScroll() {
+  cancelAnimationFrame(glideFrame);
+  cancelAnimationFrame(touchFrame);
+  glideFrame = touchFrame = 0;
+}
+function roll(g, distance) {
+  if (!active || (g.horizontal && !fineWheel)) return;
+  const quantum = fineWheel && !stepped ? 15 : 120;
+  g.remainder += distance * 120/32;
+  let delta = Math.trunc(g.remainder/quantum)*quantum;
+  if (!delta) return;
+  g.remainder -= delta;
+  delta = Math.max(-1200,Math.min(1200,delta));
+  if (!g.anchored) {
+    last = g.anchor;
+    send({op:'move',...last});
+    g.anchored = true;
+  }
+  send(fineWheel ? {op:'wheel',delta,horizontal:g.horizontal} : {op:'wheel',steps:delta/120});
+}
+function touchSample() {
+  touchFrame = 0;
+  const g = gesture;
+  if (!g?.start || points.size !== g.start.length) return;
+  const events = [...points.values()];
+  const shifts = events.map((e,i)=>[e.clientX-g.start[i].clientX,e.clientY-g.start[i].clientY]);
+  const mean = i => shifts.reduce((sum,p)=>sum+p[i],0)/shifts.length;
+  if (points.size===3) {
+    if (zoomed) $('stage').scrollTo(g.left-mean(0),g.top-mean(1));
+    return;
+  }
+  if (points.size!==2) return;
+  // Convert device motion into the original desktop axes before locking.
+  const [[ax,ay],[bx,by]] = shifts.map(([x,y])=>[[x,y],[y,-x],[-x,-y],[-y,x]][turns]);
+  const dx=(ax+bx)/2, dy=(ay+by)/2;
+  if (!g.locked) {
+    g.horizontal = Math.abs(dx)>Math.abs(dy)*1.25;
+    const [a,b] = g.horizontal ? [ax,bx] : [ay,by];
+    if (Math.abs(a+b)<12 || a*b<=0 || Math.min(Math.abs(a),Math.abs(b))<2) return;
+    g.locked = true;
+  }
+  const now = Math.max(...events.map(e=>e.timeStamp));
+  const pos = g.horizontal ? -dx : dy, distance = pos-g.last;
+  const dt = now-g.stamp, v = distance/Math.max(8,dt);
+  g.speed = dt>80 || g.speed*v<0 ? v : .55*g.speed+.45*v;
+  g.last = pos;
+  g.stamp = now;
+  roll(g,distance);
+}
+function glide(g,stamp) {
+  if (!g.anchored || stamp-g.stamp>=70 || Math.abs(g.speed)<=.42 || Math.abs(g.last)<22) return;
+  let speed = Math.max(-1.6,Math.min(1.6,g.speed));
+  const end = stamp+300;
+  function tick(now) {
+    glideFrame = 0;
+    if (!active || now>=end || now-stamp>80) return;
+    const decay = Math.exp(-Math.max(0,now-stamp)/82);
+    roll(g,speed*82*(1-decay));
+    speed *= decay;
+    stamp = now;
+    if (Math.abs(speed)>=.05) glideFrame = requestAnimationFrame(tick);
+  }
+  glideFrame = requestAnimationFrame(tick);
+}
 function cancelPointer() {
+  stopScroll();
   clearTimeout(touchTimer);
   if (pending?.down) send({op:'up',...last});
   points.clear();
@@ -359,14 +437,18 @@ screenImg.onpointerdown = e => {
   e.preventDefault();
   screenImg.setPointerCapture(e.pointerId);
   points.set(e.pointerId, e);
+  const stopping = glideFrame;
+  stopScroll();
   if (points.size > 1) {
     clearTimeout(touchTimer);
     if (pending?.down) send({op:'up',...last});
     pending = moving = null;
-    gesture = true;
-    scroll = 0;
+    const start = [...points.values()], [a,b] = start;
+    gesture = {start,anchor:position({clientX:(a.clientX+b.clientX)/2,clientY:(a.clientY+b.clientY)/2}),
+      left:$('stage').scrollLeft,top:$('stage').scrollTop,stamp:e.timeStamp,last:0,speed:0,remainder:0};
     return;
   }
+  if (stopping && e.pointerType==='touch') return;
   last = position(e);
   const down = e.pointerType === 'mouse' && e.button === 0 || dragMode;
   pending = {down,start:e,op:e.button === 2 ? 'right' : 'click'};
@@ -380,13 +462,7 @@ screenImg.onpointermove = e => {
   const prev = points.get(e.pointerId);
   if (prev) points.set(e.pointerId, e);
   if (gesture) {
-    if (!prev || points.size < 2) return;
-    if (zoomed) $('stage').scrollBy((prev.clientX-e.clientX)/2,(prev.clientY-e.clientY)/2);
-    else {
-      scroll += (e.clientY-prev.clientY)/2;
-      const steps = Math.trunc(scroll/25);
-      if (steps) {send({op:'wheel',steps}); scroll -= steps*25}
-    }
+    if (prev && !touchFrame && gesture.start) touchFrame=requestAnimationFrame(touchSample);
     return;
   }
   if (e.pointerType !== 'mouse' && !pending) return;
@@ -399,6 +475,14 @@ screenImg.onpointermove = e => {
 };
 screenImg.onpointerup = e => {
   if (!active) return;
+  if (gesture?.start) {
+    if (touchFrame) {
+      cancelAnimationFrame(touchFrame);
+      touchSample();
+    }
+    glide(gesture,e.timeStamp);
+    gesture.start = null;
+  }
   points.delete(e.pointerId);
   if (gesture) {if (!points.size) gesture=false; return}
   clearTimeout(touchTimer);
@@ -413,6 +497,7 @@ screenImg.onpointercancel = cancelPointer;
 window.onblur = cancelPointer;
 screenImg.addEventListener('wheel', e => {
   if (!active || e.ctrlKey) return;
+  stopScroll();
   e.preventDefault();
   send({op:'move',...position(e)});
   send({op:'wheel',steps:-Math.sign(e.deltaY)});

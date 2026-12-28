@@ -255,7 +255,7 @@ class Desk:
             self.ai_open = data.get("aiOnly") is True or (
                 data.get("preferAI") is True and bool(self.ai.projects))
             await ws.send(json.dumps({"ok": True, "token": token, "share": self.share_ticket,
-                                      "codex": True, "aiOpen": self.ai_open}))
+                                      "codex": True, "aiOpen": self.ai_open, "fineWheel": True}))
             # Give the local window time to hide its credentials before capture.
             await asyncio.sleep(.25)
             if self.viewer is ws:
