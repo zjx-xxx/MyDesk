@@ -66,7 +66,8 @@ $('rotate').onclick = () => {
 new ResizeObserver(fit).observe($('surface'));
 screenImg.onload = () => {fit(); URL.revokeObjectURL(screenImg.src); send({op:'ack'})};
 screenImg.onerror = () => {if (screenImg.hasAttribute('src')) send({op:'ack'})};
-let aiId = '', submitted = false;
+let aiId = '', projectKey = '', submitted = false;
+const drafts = new Map();
 function aiMode(on) {
   mode(false);
   $('desk').classList.toggle('aiMode',on);
@@ -74,8 +75,14 @@ function aiMode(on) {
   if (on) screenImg.removeAttribute('src');
   $('aiStart').disabled = $('aiStop').disabled = true;
   $('aiState').textContent = '正在获取任务…';
-  for (const id of ['aiProject','aiPrompt','aiOutput']) $(id).textContent = '';
-  if (!on) $('aiInput').value = '';
+  for (const id of ['aiPrompt','aiOutput']) $(id).textContent = '';
+  $('aiChoices').replaceChildren();
+  $('aiChoices').disabled = true;
+  if (!on) {
+    $('aiInput').value = '';
+    drafts.clear();
+    projectKey = '';
+  }
   submitted = false;
   aiId = '';
 }
@@ -84,14 +91,32 @@ function showTask(task,error) {
   if (submitted && !error && task.id !== aiId && task.prompt === $('aiInput').value.trim()) $('aiInput').value = '';
   submitted = false;
   aiId = task.id;
-  $('aiProject').textContent = task.project ? task.project + (task.writable?'  ·  允许修改':'  ·  只读') : '电脑端尚未开启';
-  $('aiState').textContent = error || (task.project ? task.status : '请先断开连接，在电脑端点「开启 Codex 任务」并选择项目。');
+  const choices = task.choices || [];
+  if (projectKey !== task.selected) {
+    if (projectKey) drafts.set(projectKey,$('aiInput').value);
+    projectKey = task.selected;
+    $('aiInput').value = drafts.get(projectKey) || '';
+    $('aiLog').scrollTop = 0;
+  }
+  if (!task.project) drafts.clear();
+  const select = $('aiChoices');
+  const options = choices.map(p => new Option(p.name + (p.writable?'  ·  允许修改':'  ·  只读'),p.key));
+  select.replaceChildren(...options);
+  if (!options.length) select.add(new Option('尚未授权项目',''));
+  select.value = projectKey;
+  select.disabled = task.busy || choices.length < 2;
+  $('aiState').textContent = error || (task.project ? task.status : '请先断开连接，在电脑端「Codex 项目」中添加项目。');
   $('aiStart').disabled = !task.project || task.busy;
   $('aiStop').disabled = !task.busy;
   if ($('aiPrompt').textContent !== task.prompt) $('aiLog').scrollTop = 0;
   $('aiPrompt').textContent = task.prompt;
   $('aiOutput').textContent = task.output;
 }
+$('aiChoices').onchange = e => {
+  if (e.target.value === projectKey) return;
+  e.target.disabled = $('aiStart').disabled = true;
+  send({op:'aiSelect',id:aiId,project:e.target.value});
+};
 $('openAI').onclick = () => {aiMode(true); send({op:'aiOpen'})};
 $('backAI').onclick = () => {aiMode(false); send({op:'aiClose'})};
 $('leaveAI').onclick = () => socket?.close(1000);
@@ -99,8 +124,8 @@ $('aiForm').onsubmit = e => {
   e.preventDefault();
   const prompt = $('aiInput').value.trim();
   if (!prompt || $('aiStart').disabled) return;
-  submitted = $('aiStart').disabled = true;
-  send({op:'aiStart', id:aiId, prompt});
+  submitted = $('aiStart').disabled = $('aiChoices').disabled = true;
+  send({op:'aiStart', id:aiId, project:projectKey, prompt});
 };
 $('aiStop').onclick = () => send({op:'aiStop', id:aiId});
 $('login').onsubmit = e => {

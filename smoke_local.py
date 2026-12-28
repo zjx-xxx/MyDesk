@@ -10,11 +10,18 @@ async def smoke():
         d=Desk(*identity(),access)
         d.inputs.apply = Mock()
         (Path(folder)/".git").mkdir()
+        another = Path(folder)/"second"
+        (another/".git").mkdir(parents=True)
         d.ai.enable(folder)
+        d.ai.enable(another, writable=True)
         d.ai.argv = fake_cli
         root=tk.Tk()
         panel=runpy.run_path('panel.pyw')['Panel'](root,d)
         root.update()
+        panel.manage_ai()
+        root.update()
+        assert panel.manager.winfo_viewable()
+        panel.close_manager()
         panel.toggle()
         root.update()
         assert access.pair and panel.picture

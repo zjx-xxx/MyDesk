@@ -42,30 +42,106 @@ def find_codex():
     raise ValueError("未找到 codex.exe。请安装新版 Codex CLI，运行 codex login 后重启小窗。")
 
 
+def project_identity(folder):
+    if (not folder.is_absolute() or folder == folder.parent or not folder.is_dir()
+            or folder.resolve(strict=True) != folder or not (folder / ".git").exists()):
+        raise ValueError("请选择可信的 Git 项目根目录（含 .git）。")
+    info = folder.stat()
+    if not info.st_ino:
+        raise ValueError("该文件系统无法识别项目目录，请选择其他本地项目。")
+    return [info.st_dev, info.st_ino, info.st_birthtime_ns]
+
+
 class CodexTasks:
-    def __init__(self, attach_job):
+    def __init__(self, attach_job, access=None, scope=None):
         self.attach_job = attach_job
         self.folder = self.exe = self.worker = self.job = None
         self.writable = self.stopping = False
         self.status = "未开启"
         self.output = self.prompt = self.task_id = ""
         self.revision = 0
+        self.access, self.scope = access, scope
+        self.projects, self.history = {}, {}
+        self.selected = ""
+        saved = access.keys.get("codex", {}) if access else {}
+        if scope and saved.get("scope") == scope:
+            self.projects = saved["projects"]
+            if self.projects:
+                self._activate(saved["selected"])
 
-    def enable(self, path, writable=False):
-        if self.worker or self.folder:
-            raise ValueError("请先关闭原项目")
-        folder = Path(path).resolve(strict=True)
-        if not folder.is_dir() or folder == folder.parent or not (folder / ".git").exists():
-            raise ValueError("请选择可信的 Git 项目根目录（含 .git）。")
-        self.exe = find_codex()
-        self.folder = folder
-        self.writable = writable
-        self.status = "等待任务"
+    def _save(self, projects, selected):
+        if self.access:
+            value = dict(scope=self.scope, projects=projects, selected=selected)
+            try:
+                self.access.save(dict(self.access.keys, codex=value))
+            except (OSError, pywintypes.error) as exc:
+                raise ValueError("无法保存项目授权，请检查电脑端存储权限。") from exc
+        self.projects = projects
+
+    def _activate(self, key):
+        if self.selected in self.projects:
+            self.history[self.selected] = (self.status, self.prompt, self.output)
+        self.selected = key
+        p = self.projects[key]
+        self.folder = Path(p["path"])
+        self.writable = p["writable"]
+        self.status, self.prompt, self.output = self.history.get(key, ("等待任务", "", ""))
+        # A fresh id also invalidates any send queued for the previous project.
         self.task_id = secrets.token_hex(8)
         self.revision += 1
 
+    def _valid(self, key):
+        p = self.projects[key]
+        try:
+            return project_identity(Path(p["path"])) == p["identity"]
+        except (OSError, RuntimeError, ValueError):
+            return False
+
+    def enable(self, path, writable=False):
+        if self.worker:
+            raise ValueError("请先结束当前任务")
+        folder = Path(path).resolve(strict=True)
+        identity = project_identity(folder)
+        if any(Path(p["path"]) == folder for p in self.projects.values()):
+            raise ValueError("项目已授权。如需更改权限，请先移除再添加。")
+        if len(self.projects) >= 40:
+            raise ValueError("最多可授权 40 个项目，请先移除不再使用的项目。")
+        self.exe = find_codex()
+        key = secrets.token_hex(12)
+        label = folder.name
+        used = {p["name"].casefold() for p in self.projects.values()}
+        n = 1
+        while label.casefold() in used:
+            n += 1
+            label = f"{folder.name} ({n})"
+        project = dict(path=str(folder), writable=writable, identity=identity, name=label)
+        self._save({**self.projects, key: project}, key)
+        self._activate(key)
+
+    def remove(self, key):
+        if self.worker:
+            raise ValueError("请先结束当前任务")
+        projects = self.projects.copy()
+        del projects[key]
+        selected = self.selected if self.selected in projects else next(iter(projects), "")
+        self._save(projects, selected)
+        self.history.pop(key, None)
+        if not selected:
+            self.disable()
+        elif self.selected != selected:
+            self._activate(selected)
+        else:
+            self.revision += 1
+
+    def revoke_all(self):
+        self._save({}, "")
+        self.disable()
+
     def disable(self):
         self.cancel()
+        self.projects = {}
+        self.history.clear()
+        self.selected = ""
         self.folder = self.exe = None
         self.writable = False
         self.status = "未开启"
@@ -82,20 +158,47 @@ class CodexTasks:
                 self.job = None
 
     def snapshot(self):
-        return dict(project=self.folder.name if self.folder else "", writable=self.writable,
+        choices = [dict(key=k, name=p["name"], writable=p["writable"])
+                   for k,p in self.projects.items()]
+        return dict(project=self.projects[self.selected]["name"] if self.selected else "",
+                    choices=choices, selected=self.selected, writable=self.writable,
                     busy=bool(self.worker), status=self.status, output=self.output,
                     prompt=self.prompt, id=self.task_id)
 
     def command(self, data):
         if not self.folder:
-            return "请先在电脑端开启 Codex 任务"
+            return "请先在电脑端「Codex 项目」中添加项目"
         if data.get("id") != self.task_id:
             return "任务已更新，请核对后重试"
         if data.get("op") == "aiStop":
             self.cancel()
             return ""
+        if data.get("op") == "aiSelect":
+            if self.worker:
+                return "任务运行中，请等待完成或先停止"
+            key = data.get("project")
+            if not isinstance(key, str) or key not in self.projects:
+                return "该项目未授权，请重新选择"
+            if not self._valid(key):
+                return "项目目录已变更，请在电脑端重新授权"
+            if key != self.selected:
+                try:
+                    self._save(self.projects, key)
+                except ValueError as error:
+                    return str(error)
+                self._activate(key)
+            return ""
         if data.get("op") != "aiStart" or self.worker:
             return "请等待当前任务结束"
+        if data.get("project", self.selected) != self.selected:
+            return "项目已切换，请核对后重新发送"
+        if not self._valid(self.selected):
+            return "项目目录已变更，请在电脑端重新授权"
+        if not self.exe:
+            try:
+                self.exe = find_codex()
+            except ValueError as error:
+                return str(error)
         prompt = data.get("prompt")
         if (not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 2000
                 or "\0" in prompt or any(0xD800 <= ord(c) <= 0xDFFF for c in prompt)):
@@ -143,7 +246,7 @@ class CodexTasks:
         try:
             if self.stopping:
                 return
-            if self.folder.resolve(strict=True) != self.folder or not (self.folder / ".git").exists():
+            if not self._valid(self.selected):
                 result = "项目路径已变更，请重新选择"
                 return
             proc = await asyncio.create_subprocess_exec(

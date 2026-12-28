@@ -7,7 +7,7 @@ import tempfile
 from unittest.mock import patch
 
 import codex_tasks
-from server import CodexTasks, proxy_job
+from server import Access, CodexTasks, proxy_job
 
 FIXTURE = """
 import json,sys,time
@@ -26,7 +26,55 @@ def fake_cli():
     return [sys.executable, "-I", "-c", FIXTURE]
 
 
+async def projects():
+    with tempfile.TemporaryDirectory() as tmp, patch.object(
+            codex_tasks, "find_codex", return_value=Path(sys.executable)):
+        root = Path(tmp)
+        a, b = root/"one"/"demo", root/"two"/"demo"
+        for p in (a, b):
+            (p/".git").mkdir(parents=True)
+        def load(user="owner"):
+            return CodexTasks(proxy_job, Access(root/"keys"), ["pc", user])
+        ai = load()
+        ai.enable(a)
+        first = ai.selected
+        ai.enable(b, writable=True)
+        second = ai.selected
+        ai = load()
+        assert ai.selected == second and ai.writable and not load("other").projects
+        assert [p["name"] for p in ai.snapshot()["choices"]] == ["demo", "demo (2)"]
+        assert str(root) not in str(ai.snapshot()) and "workspace-write" in ai.argv()
+        def select(key):
+            return ai.command(dict(op="aiSelect", id=ai.task_id, project=key, writable=True))
+        previous = ai.task_id
+        assert select(str(a)) and select(None) and select("unknown")
+        assert not select(first) and not ai.writable and "read-only" in ai.argv()
+        assert ai.command(dict(op="aiStart", id=previous, prompt="stale"))
+        assert ai.command(dict(op="aiStart", id=ai.task_id, project=second, prompt="wrong"))
+        ai.argv = fake_cli
+        assert not ai.command(dict(op="aiStart", id=ai.task_id, prompt="first"))
+        assert select(second)
+        await asyncio.wait_for(ai.worker, 5)
+        assert not select(second) and not ai.output and not ai.prompt
+        assert not select(first) and ai.output == "OK first"
+        assert load().selected == first and not load().output
+        a.rename(a.with_name("original"))
+        (a/".git").mkdir(parents=True)
+        assert ai.command(dict(op="aiStart", id=ai.task_id, prompt="moved"))
+        assert not select(second) and select(first)
+        ai.remove(first)
+        assert select(first) and first not in load().projects
+        ai.revoke_all()
+        assert not load().projects and not ai.history
+        ai.enable(b)
+        ai.access.reset()
+        ai.disable()
+        assert not load().projects
+        print("Saved permissions, project selection, stale requests, isolation and revocation OK")
+
+
 async def check():
+    await projects()
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         (folder / ".git").mkdir()

@@ -122,7 +122,7 @@ class Desk:
         self.host, self.owner, self.access = host, owner, access
         self.url = "https://" + host
         self.viewer = None
-        self.ai = CodexTasks(proxy_job)
+        self.ai = CodexTasks(proxy_job, access, [host, owner])
         self.ai_open = False
         self.phone = None
         self.phone_frame = None
@@ -249,9 +249,10 @@ class Desk:
             self.viewer = ws
             self.peer = ws.request.headers.get("X-Forwarded-For", "Tailscale")[:45]
             self.share_ticket = secrets.token_urlsafe(32)
-            self.ai_open = data.get("aiOnly") is True
+            self.ai_open = data.get("aiOnly") is True or (
+                data.get("preferAI") is True and bool(self.ai.projects))
             await ws.send(json.dumps({"ok": True, "token": token, "share": self.share_ticket,
-                                      "codex": True}))
+                                      "codex": True, "aiOpen": self.ai_open}))
             # Give the local window time to hide its credentials before capture.
             await asyncio.sleep(.25)
             if self.viewer is ws:
@@ -323,7 +324,7 @@ class Desk:
                     ready.set()
                     if self.ai_open:
                         await send_ai()
-                elif op in ("aiStart", "aiStop") and self.ai_open:
+                elif op in ("aiStart", "aiStop", "aiSelect") and self.ai_open:
                     await send_ai(self.ai.command(data))
                 elif op == "ack":
                     ready.set()

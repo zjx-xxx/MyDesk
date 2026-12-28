@@ -81,8 +81,10 @@ class Panel:
         self.mobile_status = label(outer, "", color=DIM)
         ai_row = tk.Frame(outer, bg=BG)
         ai_row.pack(fill="x", pady=(8, 2))
-        self.ai_button = button(ai_row, "开启 Codex 任务", self.toggle_ai)
+        self.manager = None
+        self.ai_button = button(ai_row, "Codex 项目", self.manage_ai, True)
         self.ai_stop = button(ai_row, "停止任务", desk.ai.cancel)
+        self.revoke = button(ai_row, "撤销全部授权", self.revoke_ai)
         self.ai_status = label(outer, "", 9, DIM)
         self.ai_status.configure(wraplength=420, justify="left")
         self.ai_revision = -1
@@ -104,27 +106,92 @@ class Panel:
         root.bind("<Escape>", lambda e: self.hide())
         self.hide()
 
-    def toggle_ai(self):
+    def revoke_ai(self):
         ai = self.desk.ai
-        if ai.folder:
-            ai.disable()
+        if not ai.projects:
             return
+        if messagebox.askokcancel("撤销 Codex 授权",
+                "停止当前任务并清除所有项目授权？电脑文件和设备配对会保留。", parent=self.root):
+            try:
+                ai.revoke_all()
+                self.close_manager()
+            except ValueError as error:
+                messagebox.showerror("无法撤销", str(error), parent=self.root)
+
+    def close_manager(self):
+        if self.manager:
+            self.manager.destroy()
+            self.manager = None
+
+    def manage_ai(self):
+        ai = self.desk.ai
         if self.desk.viewer or ai.worker:
             return
-        self.hide()
-        path = filedialog.askdirectory(parent=self.root, mustexist=True, title="选择可信的 Git 项目根目录")
-        if not path:
+        if self.manager:
+            self.manager.lift()
             return
-        edit = messagebox.askyesnocancel("Codex 任务权限",
-            f"{path}\n\n已配对的设备可向本机 Codex 发送任务、查看最近的任务与回复。"
-            "任务会使用本机账号及额度，可能向模型发送项目内容。请只开放可信项目。\n\n"
-            "允许修改项目文件吗？\n是  ·  允许写入项目\n否  ·  只读分析\n取消  ·  不开启",
-            default="no", parent=self.root)
-        if edit is not None and not self.desk.viewer:
+        self.hide()
+        win = self.manager = tk.Toplevel(self.root)
+        win.title("Codex 项目")
+        win.transient(self.root)
+        win.configure(bg=BG, padx=20, pady=18)
+        win.protocol("WM_DELETE_WINDOW", self.close_manager)
+        win.bind("<Escape>", lambda _: self.close_manager())
+        tk.Label(win, text="授权一次，手机和网页随时切换", fg=GREEN, bg=BG,
+                 font=(FONT, 14, "bold")).pack(anchor="w")
+        tk.Label(win, text="请选择可信的 Git 项目。授权保存在本机，重启小窗仍有效。\n"
+                 "所有配对设备都可调用本机 Codex，使用账号额度，项目内容可能发送给模型。",
+                 justify="left", fg=DIM, bg=BG, font=(FONT, 10)).pack(anchor="w", pady=(6,14))
+        box = tk.Listbox(win, height=7, width=62, bg=CARD, fg=FG, font=(FONT, 10),
+                         relief="flat", selectbackground="#31556b", exportselection=False)
+        box.pack(fill="both", expand=True)
+        bar = tk.Scrollbar(win, orient="horizontal", command=box.xview)
+        box.config(xscrollcommand=bar.set)
+        bar.pack(fill="x")
+        row = tk.Frame(win, bg=BG)
+        row.pack(fill="x", pady=(14, 0))
+
+        def refresh():
+            box.delete(0, "end")
+            for i, (key, project) in enumerate(ai.projects.items()):
+                mode = "可修改" if project["writable"] else "只读"
+                box.insert("end", f'  {project["name"]}   ·   {mode}   ·   {project["path"]}')
+                if key == ai.selected:
+                    box.selection_set(i)
+                    box.see(i)
+            if not ai.projects:
+                box.insert("end", "  还没有项目。点击下方按钮添加第一个项目。")
+            remove_button.config(state="normal" if ai.projects else "disabled")
+
+        def change(write=None):
+            if self.desk.viewer or ai.worker:
+                return
             try:
-                ai.enable(path, writable=edit)
-            except (ValueError, OSError) as error:
-                messagebox.showerror("无法开启 Codex 任务", str(error), parent=self.root)
+                if write is None:
+                    if not box.curselection() or not ai.projects:
+                        return
+                    ai.remove(list(ai.projects)[box.curselection()[0]])
+                else:
+                    mode = "允许修改" if write else "只读"
+                    path = filedialog.askdirectory(parent=win, mustexist=True,
+                            title=f"选择 Git 项目并持续授权 · {mode}")
+                    if not path or self.desk.viewer:
+                        return
+                    ai.enable(path, writable=write)
+                refresh()
+            except (ValueError, OSError, RuntimeError) as error:
+                messagebox.showerror("无法更新项目", str(error), parent=win)
+
+        def action(text, command, primary=False):
+            b = tk.Button(row, text=text, command=command, bg=GREEN if primary else "#2b4054",
+                          fg=BG if primary else FG, font=(FONT, 10), relief="flat", padx=12, pady=6)
+            b.pack(side="left", padx=(0, 7))
+            return b
+        action("添加只读项目", lambda: change(False), True)
+        action("添加可修改项目", lambda: change(True))
+        remove_button = action("移除选中", change)
+        action("完成", self.close_manager)
+        refresh()
 
     def update_click(self):
         if self.pending:
@@ -181,6 +248,7 @@ class Panel:
                 self.restore()
 
     def to_tray(self):
+        self.close_manager()
         if not self.tray or not self.tray.available:
             self.stop()
             return
@@ -246,6 +314,7 @@ class Panel:
 
     def rotate(self):
         if time.monotonic() < self.reset_deadline:
+            self.close_manager()
             self.mobile.close()
             self.desk.disconnect()
             self.hide()
@@ -331,15 +400,19 @@ class Panel:
             else:
                 self.info.config(text=f"用小窗 App 扫码（{int(d.access.expiry-now)} 秒）或输入下方长期密钥")
         live = d.viewer is not None
+        if live:
+            self.close_manager()
         ai = d.ai
         if self.ai_revision != (ai.revision, live):
             self.ai_revision = (ai.revision, live)
-            self.ai_button.config(text="关闭 Codex 任务" if ai.folder else "开启 Codex 任务",
-                                  state="normal" if ai.folder or not (live or ai.worker) else "disabled")
+            count = len(ai.projects)
+            self.ai_button.config(text=f"Codex 项目 ({count})" if count else "Codex 项目",
+                                  state="disabled" if live or ai.worker else "normal")
+            self.revoke.config(state="normal" if count else "disabled")
             self.ai_stop.config(state="normal" if ai.worker and not ai.stopping else "disabled")
             mode = "允许修改" if ai.writable else "只读"
-            self.ai_status.config(text=(f"{mode} · {ai.folder} · {ai.status}" if ai.folder else
-                "请断开设备后在本机开启 Codex。" if live else "选择项目后，可通过手机或网页发送独立任务。"),
+            self.ai_status.config(text=(f'{ai.projects[ai.selected]["name"]} · {mode} · {ai.status}' if count else
+                "请断开设备后在本机添加项目。" if live else "首次添加后，直接在手机或网页上切换项目。"),
                 fg=GREEN if ai.folder else DIM)
         self.drop.config(state="normal" if live else "disabled")
         self.show.config(state="disabled" if live else "normal")

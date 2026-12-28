@@ -57,7 +57,9 @@
   </footer>
   <div id="ai" hidden>
     <div class="aiBar"><strong><i></i>Codex 任务</strong><button id="backAI">看桌面</button><button id="leaveAI">断开</button></div>
-    <div id="aiProject"></div>
+    <div id="aiProject"><label for="aiChoices">项目</label>
+      <select id="aiChoices" aria-label="切换已授权项目" disabled></select>
+    </div>
     <div id="aiState" role="status"></div>
     <div id="aiLog" tabindex="0"><p id="aiPrompt"></p><p id="aiOutput"></p></div>
     <form id="aiForm">

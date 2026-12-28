@@ -42,7 +42,9 @@ footer{padding-bottom:max(8px,env(safe-area-inset-bottom))}
 .aiBar{display:flex;gap:8px;align-items:center}
 .aiBar small{margin-right:auto}
 #leaveAI,#aiStop{color:#ffb5aa}
-#aiProject{overflow-wrap:anywhere;color:var(--dim)}
+#aiProject{color:var(--dim);display:flex;align-items:center;gap:12px}
+#aiChoices{flex:1;min-width:0;color:#edf5fc;font-size:16px;text-overflow:ellipsis}
+#aiChoices:disabled{opacity:1}
 #aiState{color:var(--mint)}
 #aiLog{flex:1;min-height:110px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
 #aiPrompt:not(:empty){background:var(--panel);padding:14px;border-radius:14px;margin-bottom:16px}
