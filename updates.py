@@ -14,8 +14,8 @@ import urllib.request
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 
-VERSION = "2.2.1"
-BUILD = 23
+VERSION = "2.3.0"
+BUILD = 24
 REPO = "zjx-xxx/MyDesk"
 BASE = f"https://github.com/{REPO}/releases"
 PUBLIC = Path(__file__).with_name("release-key.pem")

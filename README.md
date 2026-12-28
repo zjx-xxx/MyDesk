@@ -11,6 +11,19 @@
 - 2.1 及更早版本没有内置更新功能，首次需手动升级。旧 Android 包内置的电脑地址已移除，升级后请重新扫码配对一次。凭据保存在设备本地。
 - 如果更新失败，现有连接仍可使用。可在网络恢复后重试，或从上面的稳定版链接重新下载。
 
+## 用手机或网页给电脑上的 Codex 发任务
+
+从 2.3.0 起，小窗可以调用 Windows 上的 [Codex CLI](https://developers.openai.com/codex/noninteractive/)。每次发送都会启动独立任务，使用本机 Codex 登录和额度。任务不会接入桌面端已有的对话。模型服务需要联网，可能收到提示词和项目内容。
+
+1. 电脑安装新版 Codex CLI，确认能在 PowerShell 运行 `codex.exe --version` 和 `codex login status`。未登录时运行 `codex login`。先在本机完成 [Windows 沙箱](https://developers.openai.com/codex/windows/) 设置。本版用 0.172.0 测试。
+2. 先断开正在查看电脑的设备。在 Windows 小窗点「开启 Codex 任务」，选择一个可信的 Git 项目根目录。在权限确认框点「否」只读分析，点「是」允许修改项目，点「取消」保持关闭。每次重启软件都需重新开启，可以开启后收进托盘。
+3. 手机 App 或浏览器使用原来的 Tailscale 连接和配对凭据，在登录页点「Codex 任务」直接进入，无需传输桌面画面。已经连接桌面时也能从工具栏进入，切换时会停止桌面控制。点「看桌面」可返回仅查看模式。
+4. 核对项目名和权限，输入任务后点「发送任务」。例如「阅读 README 和启动入口，列出运行步骤和潜在问题」。可查看状态和 Codex 文字回复，点「停止」结束任务。停止不会撤销已经写入的文件。允许修改前建议先提交或备份本地变更。
+
+同一时间运行一个任务，每条最多 2000 字，最长 30 分钟。客户端断开后任务可继续，重连可查看最近一次任务和最多约 24000 字回复。所有能登录该电脑的设备都能查看、发送或停止任务。新任务会覆盖上一次结果。电脑端点「停止任务」、主动断开设备或托盘断开全部连接可停止运行。关闭 Codex 任务、重置密钥或退出服务还会清空小窗内存里的任务内容。
+
+项目和权限只能在 Windows 面板选择。任务文本通过标准输入传给固定的 `codex exec`，使用 `read-only` 或 `workspace-write` 沙箱，不接受客户端指定命令行参数，不自动批准提权。所选目录是工作目录，沙箱可读取的路径可能包括项目外文件。只应向本人可信设备开放。小窗使用临时会话，跳过 Codex 用户配置并单独沿用 Windows 沙箱后端与 MXC 偏好。依赖自定义模型服务、插件或交互式授权的任务可能无法完成。执行失败时请在本机检查 CLI 版本、账号、网络及沙箱配置。
+
 ## Windows 与 Android 双向控制
 
 ### 电脑端后台运行
@@ -67,6 +80,8 @@ python -m venv .venv
 ```
 
 关闭正常面板后，运行 `.\.venv\Scripts\python.exe check.py` 可用临时凭据测试 HTTPS、画面、鉴权和断开。测试只在本机内存中处理屏幕帧，不保存桌面截图。
+
+运行 `.\.venv\Scripts\python.exe check_codex.py` 可使用模拟 CLI 测试任务输入、输出过滤、停止和超时，无需调用模型。
 
 打包需 JDK 21、Android SDK 35、Build Tools 35.0.0 和 PyInstaller 6.22.3。在关闭 EXE 后运行 `.\.venv\Scripts\python.exe -m pip install pyinstaller==6.22.3` 和 `.\.venv\Scripts\python.exe build.py`。产物在 dist 目录。Android 依赖见 android/deps.txt。签名文件保存在 %LOCALAPPDATA%\MyDesk\signing，请勿上传。不同签名的 APK 不能相互覆盖安装。
 

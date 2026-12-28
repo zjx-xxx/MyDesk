@@ -66,21 +66,59 @@ $('rotate').onclick = () => {
 new ResizeObserver(fit).observe($('surface'));
 screenImg.onload = () => {fit(); URL.revokeObjectURL(screenImg.src); send({op:'ack'})};
 screenImg.onerror = () => {if (screenImg.hasAttribute('src')) send({op:'ack'})};
+let aiId = '', submitted = false;
+function aiMode(on) {
+  mode(false);
+  $('desk').classList.toggle('aiMode',on);
+  $('ai').hidden = !on;
+  if (on) screenImg.removeAttribute('src');
+  $('aiStart').disabled = $('aiStop').disabled = true;
+  $('aiState').textContent = '正在获取任务…';
+  for (const id of ['aiProject','aiPrompt','aiOutput']) $(id).textContent = '';
+  if (!on) $('aiInput').value = '';
+  submitted = false;
+  aiId = '';
+}
+function showTask(task,error) {
+  if ($('ai').hidden) return;
+  if (submitted && !error && task.id !== aiId && task.prompt === $('aiInput').value.trim()) $('aiInput').value = '';
+  submitted = false;
+  aiId = task.id;
+  $('aiProject').textContent = task.project ? task.project + (task.writable?'  ·  允许修改':'  ·  只读') : '电脑端尚未开启';
+  $('aiState').textContent = error || (task.project ? task.status : '请先断开连接，在电脑端点「开启 Codex 任务」并选择项目。');
+  $('aiStart').disabled = !task.project || task.busy;
+  $('aiStop').disabled = !task.busy;
+  if ($('aiPrompt').textContent !== task.prompt) $('aiLog').scrollTop = 0;
+  $('aiPrompt').textContent = task.prompt;
+  $('aiOutput').textContent = task.output;
+}
+$('openAI').onclick = () => {aiMode(true); send({op:'aiOpen'})};
+$('backAI').onclick = () => {aiMode(false); send({op:'aiClose'})};
+$('leaveAI').onclick = () => socket?.close(1000);
+$('aiForm').onsubmit = e => {
+  e.preventDefault();
+  const prompt = $('aiInput').value.trim();
+  if (!prompt || $('aiStart').disabled) return;
+  submitted = $('aiStart').disabled = true;
+  send({op:'aiStart', id:aiId, prompt});
+};
+$('aiStop').onclick = () => send({op:'aiStop', id:aiId});
 $('login').onsubmit = e => {
   e.preventDefault();
+  const aiOnly = e.submitter === $('connectAI');
   const secret = pair || saved || $('secret').value.trim();
   if (!secret) { $('error').textContent = '请先输入访问密钥'; return }
   if (socket) return;
   $('error').textContent = '';
-  $('connect').disabled = true;
+  $('connectAI').disabled = $('connect').disabled = true;
   $('connect').textContent = '正在连接…';
   const ws = socket = new WebSocket('wss://' + location.host + '/session');
   timer = setTimeout(() => ws.close(), 12000);
   let opened = false;
-  ws.onopen = () => send({secret,remember:$('remember').checked});
+  ws.onopen = () => send({secret,remember:$('remember').checked,aiOnly});
   ws.onmessage = event => {
     if (typeof event.data !== 'string') {
-      if (document.hidden) return;
+      if (document.hidden || !$('ai').hidden) return;
       if ($('notice').dataset.locked) {tip(''); delete $('notice').dataset.locked}
       screenImg.src = URL.createObjectURL(new Blob([event.data], {type:'image/jpeg'}));
       return;
@@ -97,9 +135,17 @@ $('login').onsubmit = e => {
       credentials();
       $('entry').hidden = true;
       $('desk').hidden = false;
-      mode(false);
+      $('openAI').hidden = !msg.codex;
+      if (aiOnly && !msg.codex) {
+        $('error').textContent = '请升级电脑端至 2.3.0 或更高版本';
+        ws.close(4004);
+        return;
+      }
+      aiMode(aiOnly);
       send({op:'quality', value:Number($('quality').value)});
       if (document.hidden) send({op:'pause',value:true});
+    } else if (msg.ai) {
+      showTask(msg.ai,msg.error);
     } else if (msg.locked) {
       screenImg.removeAttribute('src');
       mode(false);
@@ -111,15 +157,16 @@ $('login').onsubmit = e => {
   ws.onclose = e => {
     clearTimeout(timer);
     socket = null;
-    mode(false);
+    aiMode(false);
     screenImg.removeAttribute('src');
     $('entry').hidden = false;
     $('desk').hidden = true;
-    $('connect').disabled = false;
+    $('connectAI').disabled = $('connect').disabled = false;
     $('connect').textContent = '连接桌面';
     if (e.code === 4001) forget();
     $('error').textContent = ({
       4001:'密钥无效或配对码已过期，请重新输入。',
+      4004:'请升级电脑端至 2.3.0 或更高版本',
       4003:'电脑端已断开连接。',4008:'尝试过多，请稍等一分钟再试。',
       4009:'已有设备连接，请先断开原设备。',1000:'连接已结束。'
     })[e.code] || (opened ? '连接中断，请重新连接。' : '无法连接，请检查 Tailscale 和电脑端状态。');

@@ -2,12 +2,16 @@ import runpy,os,tempfile,asyncio,tkinter as tk
 from pathlib import Path
 from server import Access, Desk, identity
 from unittest.mock import Mock
+from check_codex import fake_cli
 
 async def smoke():
     with tempfile.TemporaryDirectory() as folder:
         access = Access(Path(folder)/'key')
         d=Desk(*identity(),access)
         d.inputs.apply = Mock()
+        (Path(folder)/".git").mkdir()
+        d.ai.enable(folder)
+        d.ai.argv = fake_cli
         root=tk.Tk()
         panel=runpy.run_path('panel.pyw')['Panel'](root,d)
         root.update()

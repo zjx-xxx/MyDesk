@@ -21,6 +21,7 @@
       <p id="saved" hidden></p>
       <label id="trust"><input id="remember" type="checkbox">在这台私人设备上记住 30 天</label>
       <button class="accent" id="connect" type="submit">连接桌面</button>
+      <button id="connectAI" type="submit">Codex 任务</button>
       <button type="button" id="forget" hidden>改用其他密钥</button>
       <div id="error" role="alert"></div>
     </form>
@@ -30,6 +31,7 @@
 <main id="desk" hidden>
   <nav><strong><i></i><span id="state">仅查看</span></strong>
     <button id="control" class="accent">开启控制</button>
+    <button id="openAI">Codex 任务</button>
     <select id="quality" aria-label="画质"><option value="0">省流</option><option value="1" selected>均衡</option><option value="2">高清</option></select>
     <button id="rotate" title="顺时针旋转 90°">旋转</button>
     <button id="zoom">放大</button><button id="full">全屏</button>
@@ -53,5 +55,15 @@
       <form id="typing" hidden><input type="text" id="words" maxlength="500" autocomplete="off" placeholder="先点电脑上的输入位置"><button class="accent">发送</button><button id="closeText" type="button">收起</button></form>
     </div>
   </footer>
+  <div id="ai" hidden>
+    <div class="aiBar"><strong><i></i>Codex 任务</strong><button id="backAI">看桌面</button><button id="leaveAI">断开</button></div>
+    <div id="aiProject"></div>
+    <div id="aiState" role="status"></div>
+    <div id="aiLog" tabindex="0"><p id="aiPrompt"></p><p id="aiOutput"></p></div>
+    <form id="aiForm">
+      <textarea id="aiInput" rows="3" maxlength="2000" required aria-label="新任务" placeholder="描述一个独立任务，例如：检查这个项目的启动流程"></textarea>
+      <div class="aiBar"><small>断开后继续运行，最长 30 分钟</small><button id="aiStop" type="button" disabled>停止</button><button class="accent" id="aiStart" disabled>发送任务</button></div>
+    </form>
+  </div>
 </main>
 </body></html>

@@ -17,6 +17,7 @@ import win32con
 import win32crypt
 import win32job
 from desktop import Camera, Controls
+from codex_tasks import CodexTasks
 
 PORT = 9443
 TS = Path(os.environ["ProgramFiles"]) / "Tailscale" / "tailscale.exe"
@@ -121,6 +122,8 @@ class Desk:
         self.host, self.owner, self.access = host, owner, access
         self.url = "https://" + host
         self.viewer = None
+        self.ai = CodexTasks(proxy_job)
+        self.ai_open = False
         self.phone = None
         self.phone_frame = None
         self.phone_gestures = False
@@ -166,7 +169,10 @@ class Desk:
             f"connect-src wss://{self.host}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
         return response
 
-    def disconnect(self):
+    def disconnect(self, *, from_client=False):
+        if not from_client:
+            self.ai.cancel()
+        self.ai_open = False
         ws, self.viewer = self.viewer, None
         self.share_ticket = ""
         self.control = False
@@ -243,7 +249,9 @@ class Desk:
             self.viewer = ws
             self.peer = ws.request.headers.get("X-Forwarded-For", "Tailscale")[:45]
             self.share_ticket = secrets.token_urlsafe(32)
-            await ws.send(json.dumps({"ok": True, "token": token, "share": self.share_ticket}))
+            self.ai_open = data.get("aiOnly") is True
+            await ws.send(json.dumps({"ok": True, "token": token, "share": self.share_ticket,
+                                      "codex": True}))
             # Give the local window time to hide its credentials before capture.
             await asyncio.sleep(.25)
             if self.viewer is ws:
@@ -252,7 +260,7 @@ class Desk:
             pass
         finally:
             if self.viewer is ws:
-                self.disconnect()
+                self.disconnect(from_client=True)
 
     async def stream(self, ws):
         camera = Camera()
@@ -265,7 +273,7 @@ class Desk:
             while self.viewer is ws:
                 await ready.wait()
                 ready.clear()
-                if paused:
+                if paused or self.ai_open:
                     continue
                 start = time.monotonic()
                 try:
@@ -278,22 +286,46 @@ class Desk:
                     await asyncio.sleep(2)
                     ready.set()
                     continue
-                if self.viewer is ws and not paused:
+                if self.viewer is ws and not paused and not self.ai_open:
                     await ws.send(packet)
                 await asyncio.sleep(max(0, (0.2, 0.095, 0.14)[quality] - (time.monotonic()-start)))
+
+        async def send_ai(error=""):
+            await ws.send(json.dumps(dict(ai=self.ai.snapshot(), error=error)))
+
+        async def progress():
+            revision = -1
+            while self.viewer is ws:
+                if self.ai_open and revision != self.ai.revision:
+                    revision = self.ai.revision
+                    await send_ai()
+                if not self.ai_open:
+                    revision = -1
+                await asyncio.sleep(.25)
 
         async def commands():
             nonlocal quality, paused
             async for msg in ws:
                 if self.viewer is not ws:
                     break
-                if not isinstance(msg, str) or len(msg) > 4096:
+                if not isinstance(msg, str) or len(msg) > 16384:
                     break
                 data = json.loads(msg)
                 if not isinstance(data, dict):
                     raise ValueError()
                 op = data.get("op")
-                if op == "ack":
+                if len(msg) > 4096 and op != "aiStart":
+                    break
+                if op in ("aiOpen", "aiClose"):
+                    self.ai_open = op == "aiOpen"
+                    self.control = False
+                    self.inputs.release()
+                    ready.set()
+                    if self.ai_open:
+                        await send_ai()
+                elif op in ("aiStart", "aiStop") and self.ai_open:
+                    await send_ai(self.ai.command(data))
+                elif op == "ack":
                     ready.set()
                 elif op == "quality" and data.get("value") in (0, 1, 2):
                     quality = int(data["value"])
@@ -303,7 +335,7 @@ class Desk:
                     self.inputs.release()
                     ready.set()
                 elif op == "control":
-                    self.control = not paused and data.get("value") is True
+                    self.control = not paused and not self.ai_open and data.get("value") is True
                     if not self.control:
                         self.inputs.release()
                 elif self.control and not paused:
@@ -312,7 +344,7 @@ class Desk:
                     except OSError:
                         await ws.send('{"denied":true}')
 
-        tasks = [asyncio.create_task(fn()) for fn in (frames, commands)]
+        tasks = [asyncio.create_task(fn()) for fn in (frames, commands, progress)]
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED, timeout=8*3600)
             for task in done:
@@ -357,6 +389,9 @@ class Desk:
                         await asyncio.sleep(.016)
                 finally:
                     self.disconnect()
+                    self.ai.disable()
+                    if self.ai.worker:
+                        await self.ai.worker
                     self.drop_phone()
                     proxy.terminate()
         self.pool.shutdown()

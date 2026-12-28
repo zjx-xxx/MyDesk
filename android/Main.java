@@ -48,6 +48,12 @@ public final class Main extends Activity {
     private HorizontalScrollView tools;
     private WebSocket session;
     private boolean live, background;
+    private LinearLayout aiPage;
+    private TextView aiState, aiLog;
+    private EditText aiInput;
+    private Button aiStart, aiStop;
+    private String aiId="";
+    private boolean submitted, supportsAI;
     private String device;
     private int quality=1;
     private AlertDialog typing;
@@ -166,6 +172,7 @@ public final class Main extends Activity {
         } else add(card,label("已保存本机配对凭据",15,MINT,false),24);
         connect=button("控制电脑",paired,this::authenticate);
         add(card,connect,10);
+        add(card,button("Codex 任务",false,()->authenticate(true)),10);
         sharing=button(Share.running()?"停止共享":"共享手机",false,this::askShare);
         add(card,sharing,10);
         if(paired) add(card,button("清除配对",false,()->{
@@ -270,15 +277,19 @@ public final class Main extends Activity {
             String link=data.getStringExtra("qr");
             if(link!=null && link.matches("https://[a-zA-Z0-9.-]+:9443/#[A-Za-z0-9_-]{32}")
                     && selectHost(link.substring(0,link.indexOf("/#"))))
-                connect(link.substring(link.indexOf('#')+1));
+                connect(link.substring(link.indexOf('#')+1),false);
             else error.setText("请扫描本机的配对码，安装码仅用于下载");
         }
     }
     private void authenticate() {
+        authenticate(false);
+    }
+    private void authenticate(boolean aiOnly) {
+        if(session!=null) return;
         if(!selectHost(address.getText().toString())) return;
         String key=device.isEmpty()?secret.getText().toString().trim():device;
         if(key.isEmpty()) {error.setText("请输入访问密钥，或选择扫码配对");return;}
-        connect(key);
+        connect(key,aiOnly);
     }
     private static String json(Object... kv) {
         JSONObject obj=new JSONObject();
@@ -288,7 +299,7 @@ public final class Main extends Activity {
     }
     void send(Object... kv) {if(session!=null && live) session.send(json(kv));}
 
-    private void connect(String key) {
+    private void connect(String key,boolean aiOnly) {
         if(session!=null) return;
         ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);
         connect.setEnabled(false); connect.setText("正在连接…"); error.setText("");
@@ -300,7 +311,7 @@ public final class Main extends Activity {
         handler.postDelayed(deadline,15000);
         session=client.newWebSocket(request,new WebSocketListener(){
             @Override public void onOpen(WebSocket ws,Response response) {
-                ws.send(json("secret",key,"remember",save));
+                ws.send(json("secret",key,"remember",save,"aiOnly",aiOnly));
             }
             @Override public void onMessage(WebSocket ws,String message) {
                 handler.post(()->{
@@ -315,8 +326,13 @@ public final class Main extends Activity {
                                 try { Vault.save(prefs,token); }
                                 catch (Exception e) {note("设备未能保存配对凭据");}
                             }
+                            supportsAI=o.optBoolean("codex");
+                            if(aiOnly && !supportsAI){leave("请升级电脑端至 2.3.0 或更高版本");return;}
                             live=true; desktop();
+                            if(aiOnly) showAI(false);
                             if(background) send("op","pause","value",true);
+                        } else if(o.has("ai") && aiPage!=null) {
+                            updateAI(o.getJSONObject("ai"),o.optString("error"));
                         } else if (o.optBoolean("locked") && live) {
                             control(false); screen.setFrame(null); state.setText("电脑已锁定或桌面不可用"); state.setVisibility(View.VISIBLE);
                         } else if(o.optBoolean("denied")) note("Windows 拒绝了本次操作");
@@ -327,7 +343,7 @@ public final class Main extends Activity {
                 byte[] raw=bytes.toByteArray();
                 Bitmap image=BitmapFactory.decodeByteArray(raw,0,raw.length);
                 handler.post(()->{
-                    if(session!=ws || !live || background) return;
+                    if(session!=ws || !live || background || aiPage!=null) return;
                     if(image!=null) {
                         screen.setFrame(image);
                         state.setVisibility(View.GONE);
@@ -356,6 +372,7 @@ public final class Main extends Activity {
     }
     private void leave(String message) {
         handler.removeCallbacks(deadline);
+        clearAI();
         if (typing!=null) typing.dismiss();
         if(screen!=null) {screen.cancel();screen.setFrame(null);screen=null;}
         if(session!=null) {session.close(1000,"Bye");session=null;}
@@ -373,6 +390,7 @@ public final class Main extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         LinearLayout page=stack(false), bar=stack(true);
         toggle=tool(bar,"开启控制",true,()->control(!screen.enabled));
+        if(supportsAI) tool(bar,"Codex 任务",false,()->showAI(true));
         tool(bar,"旋转",false,()->screen.rotate());
         Button zoom=tool(bar,"放大",false,()->{});
         zoom.setOnClickListener(v->{boolean z=screen.zoom();zoom.setText(z?"适应":"放大");if(z) note("双指移动查看放大区域");});
@@ -404,6 +422,80 @@ public final class Main extends Activity {
         send("op","quality","value",quality);
     }
 
+    private void showAI(boolean switching) {
+        if(aiPage!=null) return;
+        control(false);
+        screen.setFrame(null);
+        aiPage=stack(false);
+        aiPage.setBackgroundColor(BG);
+        aiPage.setPadding(dp(14),dp(8),dp(14),dp(10));
+        LinearLayout header=stack(true);
+        header.addView(label("Codex 任务",17,MINT,true),new LinearLayout.LayoutParams(0,WRAP,1));
+        tool(header,"看桌面",false,this::backToDesktop);
+        tool(header,"断开",false,()->leave(""));
+        aiPage.addView(header,FILL,WRAP);
+        aiState=label("正在获取任务…",14,DIM,false);
+        add(aiPage,aiState,6);
+        ScrollView scroll=new ScrollView(this);
+        aiLog=label("",16,WHITE,false);
+        aiLog.setTextIsSelectable(true);
+        aiLog.setPadding(0,dp(10),0,dp(10));
+        scroll.addView(aiLog);
+        aiPage.addView(scroll,new LinearLayout.LayoutParams(FILL,0,1));
+        aiInput=new EditText(this);
+        aiInput.setHint("描述一个独立任务，例如：检查项目启动流程");
+        aiInput.setTextSize(16);aiInput.setTextColor(WHITE);aiInput.setHintTextColor(DIM);
+        aiInput.setMinLines(2);aiInput.setMaxLines(4);
+        aiInput.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2000)});
+        aiInput.setBackground(fill(PANEL,12));aiInput.setPadding(dp(12),dp(8),dp(12),dp(8));
+        aiInput.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        add(aiPage,aiInput,6);
+        LinearLayout actions=stack(true);
+        actions.addView(label("断开后继续运行\n最长 30 分钟",12,DIM,false),new LinearLayout.LayoutParams(0,WRAP,1));
+        aiStop=tool(actions,"停止",false,()->send("op","aiStop","id",aiId));
+        aiStart=tool(actions,"发送任务",true,()->{
+            String text=aiInput.getText().toString().trim();
+            if(text.isEmpty()){note("请输入任务");return;}
+            submitted=true;aiStart.setEnabled(false);
+            ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);
+            send("op","aiStart","id",aiId,"prompt",text);
+        });
+        aiStart.setEnabled(false);aiStop.setEnabled(false);
+        add(aiPage,actions,8);
+        root.getChildAt(0).setVisibility(View.GONE);
+        root.addView(aiPage,FILL,FILL);
+        if(switching) send("op","aiOpen");
+    }
+
+    private void updateAI(JSONObject task,String error) {
+        String project=task.optString("project"), prompt=task.optString("prompt"), id=task.optString("id");
+        if(submitted && error.isEmpty() && !id.equals(aiId) && prompt.equals(aiInput.getText().toString().trim()))
+            aiInput.setText("");
+        aiId=id;submitted=false;
+        boolean busy=task.optBoolean("busy");
+        aiState.setText(project.isEmpty()?"请先断开连接，在电脑端点「开启 Codex 任务」并选择项目。":
+            project+(task.optBoolean("writable")?"  ·  允许修改":"  ·  只读")+"  ·  "+task.optString("status"));
+        if(!error.isEmpty()) note(error);
+        String log=prompt.isEmpty()?"":prompt+"\n\n"+task.optString("output");
+        if(!log.contentEquals(aiLog.getText())) aiLog.setText(log);
+        aiStart.setEnabled(!project.isEmpty() && !busy);
+        aiStop.setEnabled(busy);
+        aiStart.setAlpha(aiStart.isEnabled()?1f:.45f);
+        aiStop.setAlpha(busy?1f:.45f);
+    }
+
+    private void clearAI() {
+        if(aiPage==null) return;
+        ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);
+        root.removeView(aiPage);
+        root.getChildAt(0).setVisibility(View.VISIBLE);
+        aiPage=null;aiState=aiLog=null;aiInput=null;aiStart=aiStop=null;aiId="";submitted=false;
+    }
+    private void backToDesktop(){
+        clearAI();
+        send("op","aiClose");
+    }
+
     private void control(boolean value) {
         screen.cancel(); screen.enabled=value; screen.drag=false;
         style(drag,false); tools.setVisibility(value?View.VISIBLE:View.GONE);
@@ -425,7 +517,8 @@ public final class Main extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if(session!=null) leave(""); else super.onBackPressed();
+        if(aiPage!=null) backToDesktop();
+        else if(session!=null) leave(""); else super.onBackPressed();
     }
     @Override protected void onStop() {
         super.onStop(); background=true;

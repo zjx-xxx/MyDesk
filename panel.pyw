@@ -7,7 +7,7 @@ from threading import Thread
 import updates
 import time
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import filedialog, messagebox
 import qrcode
 from PIL import ImageTk
 from server import APK, ROOT, Access, Desk, identity
@@ -24,7 +24,7 @@ class Panel:
         self.tray = tray
         self.background = False
         self.shown_hint = False
-        self.last_connections = (None, None, False)
+        self.last_connections = (None, None, False, None, False)
         self.reset_deadline = 0
         self.installing = False
         if (ROOT / "desk.ico").is_file():
@@ -79,6 +79,13 @@ class Panel:
         self.view_phone = button(mobile_row, "打开手机屏幕", self.mobile.open, True)
         self.end_phone = button(mobile_row, "断开手机共享", self.mobile.close)
         self.mobile_status = label(outer, "", color=DIM)
+        ai_row = tk.Frame(outer, bg=BG)
+        ai_row.pack(fill="x", pady=(8, 2))
+        self.ai_button = button(ai_row, "开启 Codex 任务", self.toggle_ai)
+        self.ai_stop = button(ai_row, "停止任务", desk.ai.cancel)
+        self.ai_status = label(outer, "", 9, DIM)
+        self.ai_status.configure(wraplength=420, justify="left")
+        self.ai_revision = -1
         bottom = tk.Frame(outer, bg=BG)
         bottom.pack(fill="x", pady=(12, 5))
         self.minimize = button(bottom, "后台运行", self.to_tray, True)
@@ -97,8 +104,33 @@ class Panel:
         root.bind("<Escape>", lambda e: self.hide())
         self.hide()
 
+    def toggle_ai(self):
+        ai = self.desk.ai
+        if ai.folder:
+            ai.disable()
+            return
+        if self.desk.viewer or ai.worker:
+            return
+        self.hide()
+        path = filedialog.askdirectory(parent=self.root, mustexist=True, title="选择可信的 Git 项目根目录")
+        if not path:
+            return
+        edit = messagebox.askyesnocancel("Codex 任务权限",
+            f"{path}\n\n已配对的设备可向本机 Codex 发送任务、查看最近的任务与回复。"
+            "任务会使用本机账号及额度，可能向模型发送项目内容。请只开放可信项目。\n\n"
+            "允许修改项目文件吗？\n是  ·  允许写入项目\n否  ·  只读分析\n取消  ·  不开启",
+            default="no", parent=self.root)
+        if edit is not None and not self.desk.viewer:
+            try:
+                ai.enable(path, writable=edit)
+            except (ValueError, OSError) as error:
+                messagebox.showerror("无法开启 Codex 任务", str(error), parent=self.root)
+
     def update_click(self):
         if self.pending:
+            if self.desk.ai.worker:
+                self.update_button.config(text="等待任务结束后更新")
+                return
             if self.desk.viewer or self.desk.phone:
                 self.update_button.config(text="先断开连接再更新")
                 return
@@ -193,12 +225,14 @@ class Panel:
         d = self.desk
         status = []
         if d.viewer:
-            status.append("电脑正被控制" if d.control else "电脑屏幕共享中")
+            status.append("Codex 任务页" if d.ai_open else "电脑正被控制" if d.control else "电脑屏幕共享中")
+        if d.ai.worker:
+            status.append("Codex 执行中")
         if d.phone:
             status.append("手机已连接")
         description = " · ".join(status) or "服务已开启，等待连接"
         previous = self.last_connections
-        self.last_connections = (d.viewer, d.phone, d.control)
+        self.last_connections = (d.viewer, d.phone, d.control, bool(d.ai.worker), d.ai_open)
         notify = ""
         if self.background and status and self.last_connections != previous:
             notify = description + "。单击打开小窗，右键可断开连接。"
@@ -216,6 +250,7 @@ class Panel:
             self.desk.disconnect()
             self.hide()
             self.desk.access.reset()
+            self.desk.ai.disable()
             self.reset_deadline = 0
             self.status.config(text="已重置，所有设备需重新配对")
         else:
@@ -296,12 +331,22 @@ class Panel:
             else:
                 self.info.config(text=f"用小窗 App 扫码（{int(d.access.expiry-now)} 秒）或输入下方长期密钥")
         live = d.viewer is not None
+        ai = d.ai
+        if self.ai_revision != (ai.revision, live):
+            self.ai_revision = (ai.revision, live)
+            self.ai_button.config(text="关闭 Codex 任务" if ai.folder else "开启 Codex 任务",
+                                  state="normal" if ai.folder or not (live or ai.worker) else "disabled")
+            self.ai_stop.config(state="normal" if ai.worker and not ai.stopping else "disabled")
+            mode = "允许修改" if ai.writable else "只读"
+            self.ai_status.config(text=(f"{mode} · {ai.folder} · {ai.status}" if ai.folder else
+                "请断开设备后在本机开启 Codex。" if live else "选择项目后，可通过手机或网页发送独立任务。"),
+                fg=GREEN if ai.folder else DIM)
         self.drop.config(state="normal" if live else "disabled")
         self.show.config(state="disabled" if live else "normal")
         if now >= self.reset_deadline:
             self.reset_deadline = 0
             self.reset.config(text="重置密钥")
-            message = ("远程控制中" if d.control else "正在查看") + "  " + d.peer if live else "服务已开启  ·  等待连接"
+            message = ("Codex 任务页" if d.ai_open else "远程控制中" if d.control else "正在查看") + "  " + d.peer if live else "服务已开启  ·  等待连接"
             self.status.config(text="●  " + message, fg="#ffbe91" if live else GREEN)
         self.root.update()
 
