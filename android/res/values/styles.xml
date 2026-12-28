@@ -1,10 +1,12 @@
 <resources>
     <string name="access_info">仅在你主动共享手机并选择允许操作时，将配对电脑的点击、滑动、返回、主页和最近任务操作发送给手机。不读取界面文字。可在小窗或通知栏停止共享。</string>
-    <style name="Desk" parent="android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#0C151E</item>
-        <item name="android:colorAccent">#65E4C1</item>
-        <item name="android:navigationBarColor">#0C151E</item>
-        <item name="android:statusBarColor">#0C151E</item>
+    <style name="Desk" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F7F9F7</item>
+        <item name="android:colorAccent">#006D62</item>
+        <item name="android:navigationBarColor">#F7F9F7</item>
+        <item name="android:statusBarColor">#F7F9F7</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
         <item name="android:fontFamily">sans</item>
     </style>
 </resources>

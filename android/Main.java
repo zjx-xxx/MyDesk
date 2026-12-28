@@ -9,6 +9,7 @@ import android.os.*;
 import android.text.*;
 import android.view.*;
 import android.view.inputmethod.InputMethodManager;
+import android.view.inputmethod.EditorInfo;
 import android.widget.*;
 import java.util.concurrent.TimeUnit;
 import org.json.*;
@@ -16,8 +17,8 @@ import okhttp3.*;
 import okio.ByteString;
 
 public final class Main extends Activity {
-    private static final int BG=0xff0c151e, PANEL=0xff162533, LINE=0xff2d4354, MINT=0xff65e4c1,
-        WHITE=0xfff1f7fc, DIM=0xffa6bccb, INK=0xff082c28, RED=0xffffb7a8;
+    private static final int BG=0xfff7f9f7, PANEL=0xffffffff, LINE=0xffe4ece9, MINT=0xff006d62,
+        TEXT=0xff152f31, DIM=0xff506466, INK=0xffffffff, RED=0xffa4342e;
     private static final int FILL=-1, WRAP=-2;
     private final OkHttpClient client=new OkHttpClient.Builder().pingInterval(15,TimeUnit.SECONDS)
             .connectTimeout(10,TimeUnit.SECONDS).readTimeout(15,TimeUnit.SECONDS)
@@ -126,22 +127,22 @@ public final class Main extends Activity {
         lp.topMargin=dp(top); parent.addView(child,lp);
     }
     private void style(Button button,boolean primary) {
-        button.setTextColor(primary?INK:WHITE);
+        button.setTextColor(primary?INK:TEXT);
         button.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x33445566),
-                fill(primary?MINT:LINE,11),null));
+                fill(primary?MINT:LINE,9),null));
     }
     private Button button(String text,boolean primary,Runnable click) {
         Button b=new Button(this); b.setText(text); b.setAllCaps(false);
         b.setPadding(dp(13),dp(6),dp(13),dp(6));
-        b.setMinWidth(0); b.setMinimumWidth(0); b.setMinimumHeight(dp(46));
-        b.setMinHeight(dp(46)); b.setTextSize(15); b.setSingleLine();
+        b.setMinWidth(0); b.setMinimumWidth(0); b.setMinimumHeight(dp(48));
+        b.setMinHeight(dp(48)); b.setTextSize(15); b.setSingleLine();
         style(b,primary);
         b.setOnClickListener(v->click.run()); return b;
     }
     private Button tool(LinearLayout row,String title,boolean primary,Runnable click) {
         Button b=button(title,primary,click);
         b.setTextSize(14); b.setPadding(dp(10),0,dp(10),0);
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(WRAP,dp(42));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(WRAP,dp(48));
         lp.rightMargin=dp(6); row.addView(b,lp); return b;
     }
     void note(String message) {
@@ -149,80 +150,131 @@ public final class Main extends Activity {
         toast=Toast.makeText(this,message,Toast.LENGTH_SHORT); toast.show();
     }
 
+    private void field(EditText input) {
+        input.setImeOptions(input.getImeOptions() | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN);
+        GradientDrawable border=fill(PANEL,9);
+        border.setStroke(dp(1),0xffaec3bc);
+        input.setBackground(border);
+        input.setTextColor(TEXT);input.setHintTextColor(DIM);
+        input.setPadding(dp(12),dp(10),dp(12),dp(10));
+        input.setMinimumHeight(dp(48));
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        input.setOnFocusChangeListener((v,focus)->border.setStroke(dp(focus?2:1),focus?MINT:0xffaec3bc));
+    }
+    private Button quiet(String text,Runnable click) {
+        Button b=button(text,false,click);
+        b.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x203d856f),null,fill(INK,9)));
+        b.setTextColor(MINT);b.setTextSize(14);b.setPadding(dp(6),0,dp(6),0);
+        return b;
+    }
     private void login(String message) {
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         root.removeAllViews();
-        ScrollView scroll=new ScrollView(this);
-        scroll.setFillViewport(true);
-        LinearLayout page=stack(false); page.setGravity(Gravity.CENTER);
-        page.setPadding(dp(22),dp(22),dp(22),dp(22));
-        LinearLayout card=stack(false);
-        card.setBackground(fill(PANEL,24)); card.setPadding(dp(22),dp(24),dp(22),dp(22));
-        LinearLayout.LayoutParams cardParams=new LinearLayout.LayoutParams(FILL,WRAP);
-        page.addView(card,cardParams);
-        page.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
-            int w=Math.min(dp(426),r-l-dp(44));
-            if (w>0 && cardParams.width!=w) {cardParams.width=w; card.setLayoutParams(cardParams);}
-        });
-        scroll.addView(page); root.addView(scroll);
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);
+        LinearLayout page=stack(false);page.setGravity(Gravity.CENTER);
+        page.setPadding(dp(22),dp(14),dp(22),dp(18));
+        LinearLayout intro=stack(false), form=stack(false);
+        page.addView(intro);page.addView(form);
+        scroll.addView(page);root.addView(scroll);
         LinearLayout brand=stack(true);
-        ImageView icon=new ImageView(this); icon.setImageResource(R.drawable.icon);
-        brand.addView(icon,dp(43),dp(43));
-        brand.addView(label("  小窗   /   远程桌面",16,MINT,true));
-        card.addView(brand);
-        add(card,label("电脑与手机互控",25,WHITE,true),22);
-        add(card,label("连接方式   ·   "+updater.current,14,DIM,false),6);
-        LinearLayout routes=stack(true);
-        routes.addView(button("Tailscale",!direct,()->switchProfile(false)),new LinearLayout.LayoutParams(0,WRAP,1));
-        LinearLayout.LayoutParams second=new LinearLayout.LayoutParams(0,WRAP,1);
-        second.leftMargin=dp(7);
-        routes.addView(button("蒲公英 / 内网",direct,()->switchProfile(true)),second);
-        add(card,routes,10);
-        device=Vault.load(prefs);
-        boolean paired=!device.isEmpty();
-        address=new EditText(this);
-        address.setTextSize(14); address.setTextColor(WHITE);address.setHintTextColor(DIM);
-        address.setHint(direct?"扫码或粘贴电脑地址和指纹":"扫码或填写电脑的 Tailscale 网址");
-        address.setSingleLine();address.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
-        address.setText(host+(direct && !pin.isEmpty()?"@"+pin:""));address.setEnabled(!paired && !Share.running());
-        address.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        add(card,address,8);
-        if(direct && paired) address.setVisibility(View.GONE);
-        secret=new EditText(this);
-        secret.setTextSize(16); secret.setSingleLine();
-        secret.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        secret.setHint("输入电脑端的访问密钥");
-        secret.setTextColor(WHITE); secret.setHintTextColor(DIM);
-        secret.setBackground(fill(BG,10)); secret.setPadding(dp(14),dp(15),dp(14),dp(15));
-        secret.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        secret.setOnEditorActionListener((v,id,e)->{authenticate();return true;});
-        remember=new CheckBox(this); remember.setText("在此设备记住 30 天");
-        remember.setTextColor(WHITE); remember.setTextSize(14);
-        if (!paired) {
-            add(card,secret,22); add(card,remember,7);
-            add(card,button("扫码配对",true,this::requestScan),10);
-        } else add(card,label("已配对 · "+computer(),15,MINT,false),16);
-        boolean aiFirst=paired && prefs.getBoolean("lastAI",false);
-        connect=button("控制电脑",paired && !aiFirst,this::authenticate);
-        Button aiConnect=button("Codex 任务",aiFirst,()->authenticate(true));
-        if(aiFirst) add(card,aiConnect,10);
-        add(card,connect,10);
-        if(!aiFirst) add(card,aiConnect,10);
-        sharing=button(Share.running()?"停止共享":"共享手机",false,this::askShare);
-        add(card,sharing,10);
-        if(paired) add(card,button("清除配对",false,()->{
-            if(Share.running()) stopService(new Intent(this,Share.class));
-            prefs.edit().remove("device").remove("host").remove("lastAI").remove("pin").apply();host=pin="";login("已清除当前连接方式的凭据");
-        }),10);
-        error=label(message,14,RED,false); add(card,error,12);
-        add(card,label(direct?"两端先加入同一蒲公英网络。电脑在「连接方式」选择虚拟 IP，再用小窗扫描配对码。只扫自己电脑上显示的码。":
-            "使用同一 Tailscale 账号。首次共享请先输入电脑密钥，或扫码连接后从工具栏点「共享手机」。",13,DIM,false),6);
-        Button update=button("检查更新",false,()->{
-            if(session!=null || Share.running()) {note("请先断开连接再更新");return;}
+        ImageView icon=new ImageView(this);icon.setImageResource(R.drawable.icon);
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        brand.addView(icon,dp(30),dp(30));
+        brand.addView(label("  MyDesk",19,TEXT,true),new LinearLayout.LayoutParams(0,WRAP,1));
+        Button update=quiet("检查更新",()->{
+            if(session!=null || Share.running()){note("请先断开连接再更新");return;}
             updater.click();
         });
-        add(card,update,10);
-        updater.bind(update);
+        brand.addView(update);updater.bind(update);
+        add(intro,brand,0);
+        DeviceArt art=new DeviceArt(this);
+        intro.addView(art,FILL,dp(128));
+        device=Vault.load(prefs);
+        boolean paired=!device.isEmpty();
+        TextView title=label(paired?computer():"连接电脑",26,TEXT,true);
+        title.setSingleLine();title.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        add(intro,title,12);
+        TextView help=label(paired?"已配对，连接桌面后默认仅查看。":direct?
+            "加入同一蒲公英网络，选择电脑的虚拟 IP 后扫码。":"两端连接同一 Tailscale 账号，扫描电脑上的配对码。",14,DIM,false);
+        help.setLineSpacing(dp(2),1);add(intro,help,6);
+        LinearLayout routes=stack(true);
+        Button tail=button("Tailscale",!direct,()->switchProfile(false));
+        Button local=button("蒲公英 / 内网",direct,()->switchProfile(true));
+        tail.setSelected(!direct);local.setSelected(direct);
+        routes.addView(tail,new LinearLayout.LayoutParams(0,WRAP,1));
+        LinearLayout.LayoutParams second=new LinearLayout.LayoutParams(0,WRAP,1);
+        second.leftMargin=dp(6);routes.addView(local,second);
+        add(form,routes,16);
+        remember=new CheckBox(this);remember.setText("在此设备记住 30 天");
+        remember.setTextColor(TEXT);remember.setTextSize(14);remember.setMinHeight(dp(48));
+        error=label(message,14,RED,false);
+        error.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        error.setIncludeFontPadding(false);
+        if(!paired) add(form,remember,4);
+        add(form,error,0);
+        if(!paired) add(form,button("扫码配对",true,this::requestScan),6);
+        LinearLayout manual=stack(false);
+        address=new EditText(this);address.setTextSize(15);address.setSingleLine();
+        address.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
+        address.setHint(direct?"粘贴地址和证书指纹":"电脑的 Tailscale 网址");
+        address.setText(host+(direct && !pin.isEmpty()?"@"+pin:""));
+        address.setEnabled(!paired && !Share.running());field(address);
+        TextView addressTitle=label("电脑地址",14,DIM,false);
+        address.setId(View.generateViewId());addressTitle.setLabelFor(address.getId());
+        add(manual,addressTitle,8);add(manual,address,4);
+        secret=new EditText(this);secret.setTextSize(16);secret.setSingleLine();
+        secret.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        secret.setHint("输入电脑上的访问密钥");field(secret);
+        secret.setOnEditorActionListener((v,id,e)->{authenticate();return true;});
+        TextView keyTitle=label("访问密钥",14,DIM,false);
+        secret.setId(View.generateViewId());keyTitle.setLabelFor(secret.getId());
+        add(manual,keyTitle,10);add(manual,secret,4);
+        if(!paired) {
+            Button more=quiet("手动输入地址和密钥",()->{});
+            more.setOnClickListener(v->{
+                boolean expand=manual.getVisibility()!=View.VISIBLE;
+                manual.setVisibility(expand?View.VISIBLE:View.GONE);
+                more.setText(expand?"收起手动连接":"手动输入地址和密钥");
+                if(expand) scroll.post(()->scroll.smoothScrollTo(0,form.getBottom()));
+                else ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);
+            });
+            add(form,more,4);
+            boolean retry=!message.isEmpty() && !host.isEmpty();
+            manual.setVisibility(retry?View.VISIBLE:View.GONE);
+            if(retry) more.setText("收起手动连接");
+            add(form,manual,0);
+        }
+        boolean aiFirst=paired && prefs.getBoolean("lastAI",false);
+        connect=button("控制电脑",!aiFirst,this::authenticate);
+        Button aiConnect=button("Codex 任务",aiFirst,()->authenticate(true));
+        LinearLayout actions=paired?form:manual;
+        add(actions,aiFirst?aiConnect:connect,12);
+        add(actions,aiFirst?connect:aiConnect,8);
+        sharing=quiet(Share.running()?"停止共享":"共享手机",this::askShare);
+        add(form,sharing,8);
+        if(paired) {
+            Button forget=quiet("清除配对",()->new AlertDialog.Builder(this).setTitle("清除这台电脑的配对？")
+                .setMessage("将结束手机共享。下次连接需要重新配对。")
+                .setNegativeButton("取消",null).setPositiveButton("清除配对",(d,w)->{
+                    if(Share.running()) stopService(new Intent(this,Share.class));
+                    prefs.edit().remove("device").remove("host").remove("lastAI").remove("pin").apply();
+                    host=pin="";login("已清除当前连接方式的凭据");
+                }).show());
+            forget.setTextColor(RED);add(form,forget,0);
+        }
+        TextView version=label("MyDesk  "+updater.current,12,DIM,false);
+        version.setGravity(Gravity.CENTER);add(form,version,8);
+        page.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+            int w=r-l;
+            if(w<=0 || w==or-ol) return;
+            boolean wide=w>=dp(660);
+            page.setOrientation(wide?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
+            int section=Math.min(dp(410),wide?(w-dp(76))/2:w-dp(44));
+            LinearLayout.LayoutParams left=new LinearLayout.LayoutParams(section,WRAP);
+            if(wide) left.rightMargin=dp(32);
+            intro.setLayoutParams(left);
+            form.setLayoutParams(new LinearLayout.LayoutParams(section,WRAP));
+        });
     }
 
     private boolean selectHost(String input) {
@@ -443,7 +495,7 @@ public final class Main extends Activity {
 
     private HorizontalScrollView strip(LinearLayout row) {
         HorizontalScrollView h=new HorizontalScrollView(this);
-        h.setBackgroundColor(PANEL); row.setPadding(dp(7),dp(5),dp(1),dp(5));
+        h.setBackgroundColor(PANEL); row.setPadding(dp(6),dp(3),0,dp(3));
         h.addView(row); return h;
     }
     private void desktop(boolean fineWheel) {
@@ -455,28 +507,32 @@ public final class Main extends Activity {
         tool(bar,"旋转",false,()->screen.rotate());
         Button zoom=tool(bar,"放大",false,()->{});
         zoom.setOnClickListener(v->{boolean z=screen.zoom();zoom.setText(z?"适应":"放大");if(z) note(screen.enabled?"双指滚动，三指平移画面":"滑动查看放大区域");});
-        tool(bar,"断开",false,()->leave(""));
+
         sharing=tool(bar,Share.running()?"停止共享":"共享手机",false,this::askShare);
         String[] levels={"省流","均衡","高清"};
         Button q=tool(bar,levels[quality],false,()->{});
         q.setOnClickListener(v->{quality=(quality+1)%3;q.setText(levels[quality]);send("op","quality","value",quality);});
-        page.addView(strip(bar),FILL,WRAP);
+        LinearLayout dock=stack(true);dock.setBackgroundColor(PANEL);
+        dock.addView(strip(bar),new LinearLayout.LayoutParams(0,WRAP,1));
+        Button leave=quiet("断开",()->leave(""));leave.setTextColor(RED);
+        dock.addView(leave,dp(60),dp(48));
+        page.addView(dock,FILL,WRAP);
         FrameLayout middle=new FrameLayout(this);
         screen=new Screen(this); middle.addView(screen);
         screen.fineWheel=fineWheel;
-        state=label("正在获取画面…",15,DIM,false); state.setGravity(Gravity.CENTER);
+        state=label("正在获取画面…",15,INK,false); state.setGravity(Gravity.CENTER);
         middle.addView(state);
         page.addView(middle,new LinearLayout.LayoutParams(FILL,0,1));
         LinearLayout keys=stack(true);
         tool(keys,"文字",false,this::text);
-        drag=tool(keys,"拖动",false,()->{screen.drag=!screen.drag;style(drag,screen.drag);});
+        drag=tool(keys,"拖动",false,()->{screen.drag=!screen.drag;style(drag,screen.drag);drag.setSelected(screen.drag);});
         tool(keys,"右键",false,()->screen.pointer("right"));
         tool(keys,"双击",false,()->screen.pointer("double"));
         Button stepped=tool(keys,"逐格滚动",false,()->{});
         stepped.setOnClickListener(v->{
             screen.cancel();
             screen.stepped=!screen.stepped;
-            style(stepped,screen.stepped);
+            style(stepped,screen.stepped);stepped.setSelected(screen.stepped);
             note(screen.stepped?"已切换到整格滚轮":"已恢复平滑滚动");
         });
         if(!fineWheel) stepped.setVisibility(View.GONE);
@@ -492,6 +548,9 @@ public final class Main extends Activity {
         send("op","quality","value",quality);
     }
 
+    private void quietExit(LinearLayout row) {
+        Button b=quiet("断开",()->leave(""));b.setTextColor(RED);row.addView(b,dp(52),dp(48));
+    }
     private void showAI(boolean switching) {
         if(aiPage!=null) return;
         prefs.edit().putBoolean("lastAI",true).apply();
@@ -499,16 +558,18 @@ public final class Main extends Activity {
         screen.setFrame(null);
         aiPage=stack(false);
         aiPage.setBackgroundColor(BG);
-        aiPage.setPadding(dp(14),dp(8),dp(14),dp(10));
+        aiPage.setPadding(dp(14),dp(4),dp(14),dp(6));
         LinearLayout header=stack(true);
-        header.addView(label("Codex 任务",17,MINT,true),new LinearLayout.LayoutParams(0,WRAP,1));
+        header.addView(label("Codex 任务",18,TEXT,true),new LinearLayout.LayoutParams(0,WRAP,1));
         operateButton=tool(header,"看桌面",false,this::backToDesktop);
-        tool(header,"断开",false,()->leave(""));
+        quietExit(header);
         aiPage.addView(header,FILL,WRAP);
         aiProject=button("正在获取项目…",false,()->{});
         aiProject.setEnabled(false);
         aiProject.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        add(aiPage,aiProject,8);
+        aiProject.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        aiProject.setTextColor(MINT);
+        add(aiPage,aiProject,4);
         LinearLayout chats=stack(true);
         liveButton=tool(chats,"进行中",true,()->pickChat(runningChats,true));
         historyButton=tool(chats,"历史对话",false,()->browse("aiThreads",""));
@@ -516,22 +577,24 @@ public final class Main extends Activity {
         earlierButton=tool(chats,"更早消息",false,()->browse("aiEarlier",""));
         latestButton=tool(chats,"回到最新",false,()->browse("aiLatest",""));
         chatTools=strip(chats);chatTools.setVisibility(View.GONE);
-        add(aiPage,chatTools,6);
-        aiState=label("正在获取任务…",14,DIM,false);
+        LinearLayout extra=stack(false);
+        add(extra,chatTools,2);
+        add(aiPage,extra,0);
+        aiState=label("正在获取任务…",14,MINT,false);
         aiState.setMaxLines(3);aiState.setEllipsize(TextUtils.TruncateAt.END);
         add(aiPage,aiState,6);
         ScrollView scroll=new ScrollView(this);
-        aiLog=label("",16,WHITE,false);
-        aiLog.setTextIsSelectable(true);
+        aiLog=label("",16,TEXT,false);
+        aiLog.setTextIsSelectable(true);aiLog.setLineSpacing(dp(3),1.05f);
         aiLog.setPadding(0,dp(10),0,dp(10));
         scroll.addView(aiLog);
         aiPage.addView(scroll,new LinearLayout.LayoutParams(FILL,0,1));
         aiInput=new EditText(this);
         aiInput.setHint("描述一个独立任务，例如：检查项目启动流程");
-        aiInput.setTextSize(16);aiInput.setTextColor(WHITE);aiInput.setHintTextColor(DIM);
+        aiInput.setTextSize(16);aiInput.setTextColor(TEXT);aiInput.setHintTextColor(DIM);
         aiInput.setMinLines(2);aiInput.setMaxLines(4);
         aiInput.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2000)});
-        aiInput.setBackground(fill(PANEL,12));aiInput.setPadding(dp(12),dp(8),dp(12),dp(8));
+        field(aiInput);aiInput.setContentDescription("任务内容");
         aiInput.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         add(aiPage,aiInput,6);
         LinearLayout actions=stack(true);
@@ -546,7 +609,18 @@ public final class Main extends Activity {
                  "conversation",conversation,"turn",activeTurn,"prompt",text);
         });
         aiStart.setEnabled(false);aiStop.setEnabled(false);
-        add(aiPage,actions,8);
+        add(aiPage,actions,4);
+        aiPage.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+            if(aiPage!=v || b-t==ob-ot) return;
+            boolean compact=b-t<dp(500);
+            boolean shortView=b-t<dp(310);
+            aiInput.setMinLines(compact?1:2);aiInput.setMaxLines(compact?1:4);
+            aiState.setMaxLines(compact?1:3);
+            aiProject.setVisibility(shortView?View.GONE:View.VISIBLE);
+            extra.setVisibility(shortView?View.GONE:View.VISIBLE);
+            header.setVisibility(b-t<dp(180)?View.GONE:View.VISIBLE);
+            aiState.setVisibility(b-t<dp(210)?View.GONE:View.VISIBLE);
+        });
         root.getChildAt(0).setVisibility(View.GONE);
         root.addView(aiPage,FILL,FILL);
         if(switching) send("op","aiOpen");
@@ -581,7 +655,7 @@ public final class Main extends Activity {
         String id=aiId;
         ArrayAdapter<String> adapter=new ArrayAdapter<String>(this,android.R.layout.simple_list_item_1,rows){
             @Override public View getView(int pos,View old,ViewGroup parent){
-                TextView line=label(rows[pos],15,WHITE,false);
+                TextView line=label(rows[pos],15,TEXT,false);
                 line.setBackgroundColor(PANEL);
                 line.setPadding(dp(20),dp(12),dp(20),dp(12));
                 return line;
@@ -684,7 +758,13 @@ public final class Main extends Activity {
         if(!log.contentEquals(aiLog.getText())) {
             ScrollView scroll=(ScrollView)aiLog.getParent();
             boolean follow=activeTurn.isEmpty() || aiLog.getHeight()-scroll.getScrollY()<=scroll.getHeight()+dp(48);
-            aiLog.setText(log);
+            SpannableString rich=new SpannableString(log);
+            java.util.regex.Matcher m=java.util.regex.Pattern.compile("(?m)^(你|Codex)$").matcher(log);
+            while(m.find()) {
+                rich.setSpan(new android.text.style.StyleSpan(Typeface.BOLD),m.start(),m.end(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                rich.setSpan(new android.text.style.ForegroundColorSpan(MINT),m.start(),m.end(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            aiLog.setText(rich);
             if(follow || older) scroll.post(()->scroll.scrollTo(0,older?0:scroll.getChildAt(0).getHeight()));
         }
         aiInput.setHint(!activeTurn.isEmpty()?"本轮正常完成后继续，最多等待 30 分钟":conversation.isEmpty()?"输入新任务":"继续这段对话…");
@@ -722,7 +802,7 @@ public final class Main extends Activity {
 
     private void control(boolean value) {
         screen.cancel(); screen.enabled=value; screen.drag=false;
-        style(drag,false); tools.setVisibility(value?View.VISIBLE:View.GONE);
+        style(drag,false); drag.setSelected(false); tools.setVisibility(value?View.VISIBLE:View.GONE);
         toggle.setText(value?"停止控制":"开启控制");
         send("op","control","value",value);
         if(value) note("双指滚动，轻触停下。放大后三指平移");

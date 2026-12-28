@@ -37,6 +37,7 @@ function mode(value) {
   cancelPointer();
   dragMode = false;
   $('drag').classList.remove('chosen');
+  $('drag').setAttribute('aria-pressed','false');
   $('control').textContent = value ? '停止控制' : '开启控制';
   $('state').textContent = value ? '控制中' : '仅查看';
   $('desk').classList.toggle('active', value);
@@ -191,10 +192,19 @@ function showTask(task,error) {
   if ($('aiPrompt').textContent !== task.prompt) $('aiLog').scrollTop = 0;
   $('aiPrompt').textContent = task.prompt;
   $('aiOutput').textContent = task.output;
-  if ($('chatPast').textContent !== task.past) {
+  if ($('chatPast').textContent !== (task.past || '')) {
     const log = $('aiLog');
     const follow = log.scrollTop + log.clientHeight >= log.scrollHeight-50;
-    $('chatPast').textContent = task.past;
+    // Keep the original text selectable and never interpret conversation HTML.
+    const history = document.createDocumentFragment();
+    for (const part of (task.past || '').split(/^(你|Codex)(?=\n)/gm)) {
+      if (part==='你' || part==='Codex') {
+        const speaker=document.createElement('b');
+        speaker.textContent=part;
+        history.append(speaker);
+      } else history.append(part);
+    }
+    $('chatPast').replaceChildren(history);
     if (task.older) log.scrollTop = 0;
     else if (follow || !activeTurn) log.scrollTop = log.scrollHeight;
   }
@@ -230,7 +240,7 @@ $('login').onsubmit = e => {
   if (socket) return;
   $('error').textContent = '';
   $('connectAI').disabled = $('connect').disabled = true;
-  $('connect').textContent = '正在连接…';
+  $(aiOnly?'connectAI':'connect').textContent = '正在连接…';
   const ws = socket = new WebSocket('wss://' + location.host + '/session');
   timer = setTimeout(() => ws.close(), 12000);
   let opened = false;
@@ -294,6 +304,7 @@ $('login').onsubmit = e => {
     $('desk').hidden = true;
     $('connectAI').disabled = $('connect').disabled = false;
     $('connect').textContent = '连接桌面';
+    $('connectAI').textContent = 'Codex 任务';
     if (e.code === 4001) forget();
     $('error').textContent = ({
       4001:'密钥无效或配对码已过期，请重新输入。',
@@ -505,6 +516,7 @@ screenImg.addEventListener('wheel', e => {
 $('drag').onclick = () => {
   dragMode = !dragMode;
   $('drag').classList.toggle('chosen',dragMode);
+  $('drag').setAttribute('aria-pressed',String(dragMode));
   tip(dragMode ? '已开启单指拖动' : '已恢复轻点');
 };
 $('keys').onclick = e => {

@@ -1,4 +1,7 @@
 {
+  "scripts": {
+    "ui:review": "node tools/ui-review.cjs"
+  },
   "dependencies": {
     "playwright-core": "^1.66.1"
   }

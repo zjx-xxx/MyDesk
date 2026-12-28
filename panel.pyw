@@ -20,7 +20,7 @@ from phone_view import PhoneWindow
 import desk_tray
 from live_panel import LivePanel
 
-BG, CARD, FG, DIM, GREEN = "#0e1721", "#192735", "#eef6fb", "#afc0cd", "#68dfc4"
+BG, CARD, FG, DIM, GREEN = "#f7f9f7", "#ffffff", "#152f31", "#506466", "#006d62"
 FONT = "Microsoft YaHei UI"
 ROUTE = DATA / "connection.json"
 
@@ -40,85 +40,169 @@ class Panel:
         root.configure(bg=BG)
         root.resizable(False, False)
         root.protocol("WM_DELETE_WINDOW", self.to_tray)
-        outer = tk.Frame(root, bg=BG, padx=24, pady=20)
-        outer.pack(fill="both", expand=True)
-
-        def label(parent, text, size=10, color=FG, bold=False):
-            widget = tk.Label(parent, text=text, bg=parent["bg"], fg=color,
-                              font=(FONT, size, "bold" if bold else "normal"), anchor="w")
-            widget.pack(fill="x", pady=3)
-            return widget
-
-        def button(parent, text, fn, primary=False):
-            widget = tk.Button(parent, text=text, command=fn, borderwidth=0, padx=12, pady=7,
-                               cursor="hand2", bg=GREEN if primary else "#2b4054",
-                               fg=BG if primary else FG, font=(FONT, 10), activebackground="#bae8df")
-            widget.pack(side="left", padx=(0, 6))
-            return widget
-
-        label(outer, "小窗   /   双向远程桌面    "+updates.VERSION, 16, bold=True)
         self.mobile = PhoneWindow(root, desk)
-        self.status = label(outer, "正在启动…", 11, GREEN, True)
-        row = tk.Frame(outer,bg=BG)
-        row.pack(fill="x",pady=4)
-        button(row, "连接方式", self.choose_link)
-        label(row, "蒲公英 / 内网  ·  请用安卓小窗扫码" if desk.link else
-              "Tailscale  ·  手机 App 或浏览器", color=DIM)
-        url = tk.Entry(outer, font=("Consolas", 11), width=max(44, len(desk.url)+1),
-                       readonlybackground=CARD, fg=FG, relief="flat")
-        url.insert(0, desk.link.address if desk.link else desk.url)
-        url.configure(state="readonly")
-        url.pack(ipady=8, fill="x", pady=(2, 10))
-
-        self.area = tk.Frame(outer, bg=CARD, padx=12, pady=9)
-        self.qr = tk.Label(self.area, bg=CARD)
-        self.qr.pack()
-        self.info = label(self.area, "", 9, DIM)
-        self.key = tk.Entry(self.area, justify="center", font=("Consolas", 14, "bold"),
-                            readonlybackground=CARD, fg=GREEN, relief="flat")
-        self.key.pack(fill="x", ipady=5)
-        self.actions = tk.Frame(outer, bg=BG)
-        self.actions.pack(fill="x", pady=5)
-        self.show = button(self.actions, "扫码 / 查看密钥", self.toggle, True)
-        self.install = button(self.actions, "安装手机端", self.download)
-        if not APK.is_file():
-            self.install.pack_forget()
-        self.drop = button(self.actions, "断开设备", desk.disconnect)
-        self.reset = button(self.actions, "重置密钥", self.rotate)
-        label(outer, "从电脑控制手机", 12, bold=True)
-        mobile_row = tk.Frame(outer, bg=BG)
-        mobile_row.pack(fill="x", pady=5)
-        self.view_phone = button(mobile_row, "打开手机屏幕", self.mobile.open, True)
-        self.end_phone = button(mobile_row, "断开手机共享", self.mobile.close)
-        self.mobile_status = label(outer, "", color=DIM)
-        ai_row = tk.Frame(outer, bg=BG)
-        ai_row.pack(fill="x", pady=(8, 2))
-        self.manager = None
-        self.ai_button = button(ai_row, "Codex 项目", self.manage_ai, True)
         self.monitor = LivePanel(root, desk.ai)
-        button(ai_row, "实时对话", self.monitor.open)
-        self.ai_stop = button(ai_row, "停止任务", desk.ai.cancel)
-        self.revoke = button(ai_row, "撤销全部授权", self.revoke_ai)
-        self.ai_status = label(outer, "", 9, DIM)
-        self.ai_status.configure(wraplength=420, justify="left")
+        self.manager = None
         self.ai_revision = -1
-        bottom = tk.Frame(outer, bg=BG)
-        bottom.pack(fill="x", pady=(12, 5))
-        self.minimize = button(bottom, "后台运行", self.to_tray, True)
-        self.update_button = button(bottom, "检查更新", self.update_click)
         self.update_results = SimpleQueue()
         self.pending = None
         self.next_check = time.monotonic()+5 if getattr(sys,"frozen",False) else float("inf")
-        button(bottom, "停止服务并退出", self.stop)
-        self.hint = label(outer, "", color=DIM)
         self.tray_state = None
+        rail = "#103437"
+        scale = root.winfo_fpixels('1i')/96
+        unit = lambda v: round(v*scale)
+        side = tk.Frame(root,bg=rail,padx=unit(12),pady=unit(18))
+        side.pack(side="left",fill="y")
+        body = tk.Frame(root,bg=BG,padx=unit(28),pady=unit(20))
+        body.pack(side="left",fill="both",expand=True)
+
+        def row(parent,margin=0):
+            w=tk.Frame(parent,bg=parent["bg"])
+            w.pack(fill="x",pady=margin)
+            return w
+
+        def label(parent,text,size=10,color=FG,bold=False):
+            w=tk.Label(parent,text=text,bg=parent["bg"],fg=color,justify="left",
+                       font=(FONT,size,"bold" if bold else "normal"),anchor="w",
+                       wraplength=unit(446))
+            w.pack(fill="x",pady=3)
+            return w
+
+        def button(parent,text,fn,primary=False,danger=False):
+            w=tk.Button(parent,text=text,command=fn,bd=0,relief="flat",padx=unit(13),pady=unit(8),
+                        bg=GREEN if primary else "#e4ece9",cursor="hand2",takefocus=True,
+                        fg="#fff" if primary else "#a4342e" if danger else FG,
+                        activebackground="#00564f" if primary else "#d4e5df",
+                        activeforeground="#fff" if primary else FG,disabledforeground="#c3ded6" if primary else "#637571",
+                        font=(FONT,10))
+            w.pack(side="left",padx=(0,unit(7)))
+            return w
+
+        brand=row(side,(0,unit(28)))
+        tk.Label(brand,text=chr(0xe7f4),font=("Segoe MDL2 Assets",18),fg="#79e1bd",bg=rail).pack(side="left",padx=6)
+        label(brand,"MyDesk",15,"white",True)
+        self.pages={}
+        self.nav={}
+        self.status=label(body,"正在启动…",10,GREEN,True)
+        tk.Frame(body,bg="#d4dfdc",height=1).pack(fill="x",pady=(6,12))
+        content=tk.Frame(body,bg=BG,width=unit(454),height=unit(404))
+        content.pack(fill="both",expand=True)
+        content.pack_propagate(False)
+        for key,title,glyph in [('connect','本机连接',0xe7f4),('phone','手机投屏',0xe8ea),
+                                ('codex','Codex',0xe943),('settings','设置',0xe713)]:
+            nav=row(side,2)
+            icon=tk.Label(nav,text=chr(glyph),font=("Segoe MDL2 Assets",12),padx=unit(11))
+            icon.pack(side="left",fill="y")
+            btn=tk.Button(nav,text=title,font=(FONT,11),relief="flat",bd=0,cursor="hand2",
+                          width=10,anchor="w",pady=unit(9),activebackground="#245053",
+                          activeforeground="white",command=lambda k=key:self.navigate(k))
+            btn.pack(fill="x")
+            icon.bind("<Button-1>",lambda e,b=btn:b.invoke())
+            icon.configure(cursor="hand2")
+            self.nav[key]=(nav,icon,btn)
+            pane=self.pages[key]=tk.Frame(content,bg=BG)
+            label(pane,title if key!='codex' else 'Codex 工作区',17,FG,True)
+        tk.Label(side,text="v"+updates.VERSION,font=(FONT,9),fg="#acd1c9",bg=rail).pack(side="bottom",pady=(12,0))
+        self.minimize=tk.Button(side,text="后台运行",font=(FONT,10),relief="flat",bd=0,
+                                bg="#21494a",fg="white",pady=7,command=self.to_tray,cursor="hand2")
+        self.minimize.pack(side="bottom",fill="x")
+        home=self.pages['connect']
+        self.summary=tk.Frame(home,bg=BG)
+        self.summary.pack(fill="x")
+        device=row(self.summary,unit(20))
+        art=tk.Canvas(device,width=unit(134),height=unit(96),bg=BG,highlightthickness=0)
+        art.pack(side="left",padx=(0,unit(18)))
+        def draw(method,coords,fill):
+            method(*map(unit,coords),fill=fill,outline="")
+        rect=lambda a,c:draw(art.create_rectangle,a,c)
+        rect([53,70,73,87],rail)
+        rect([33,86,93,90],rail)
+        rect([1,3,125,75],rail)
+        rect([6,8,120,67],"#bbebd9")
+        draw(art.create_oval,[78,15,99,36],"#ffb65f")
+        draw(art.create_polygon,[6,51,40,24,98,67,6,67],"#56ad98")
+        draw(art.create_polygon,[6,58,38,47,60,55,93,38,120,45,120,67,6,67],GREEN)
+        rect([99,32,132,94],rail)
+        rect([102,36,129,89],"#88d6bb")
+        draw(art.create_polygon,[102,70,129,53,129,89,102,89],"#218775")
+        label(device,"蒲公英 / 内网" if desk.link else "Tailscale",13,FG,True)
+        label(device,"安卓小窗扫码连接" if desk.link else "支持安卓小窗和浏览器",10,DIM)
+        button(row(device,4),"连接方式",self.choose_link)
+        label(self.summary,"地址及证书指纹" if desk.link else "本机地址",10,DIM)
+        link=desk.link.address if desk.link else desk.url
+        address=row(self.summary,4)
+        def copy():
+            root.clipboard_clear()
+            root.clipboard_append(link)
+            copy_btn.config(text="已复制")
+            copy_btn.after(1600,lambda:copy_btn.config(text="复制"))
+        copy_btn=button(address,"复制",copy)
+        copy_btn.pack_configure(side="right",padx=(6,0))
+        url=tk.Entry(address,font=("Consolas",11),readonlybackground=CARD,fg=FG,relief="flat",
+                     highlightbackground="#c9dad5",highlightthickness=1)
+        url.insert(0,link)
+        url.configure(state="readonly")
+        url.pack(ipady=unit(8),fill="x",expand=True)
+        label(self.summary,"首次连接请用小窗扫码，或在受信任的设备上输入访问密钥。",10,DIM)
+        self.area=tk.Frame(home,bg=CARD)
+        self.qr=tk.Label(self.area,bg=CARD,bd=0)
+        self.qr.pack()
+        self.info=label(self.area,"",9,DIM)
+        self.info.config(anchor="center")
+        self.key=tk.Entry(self.area,justify="center",font=("Consolas",13,"bold"),
+                          readonlybackground=CARD,fg=GREEN,relief="flat")
+        self.actions=row(home,unit(6))
+        self.show=button(self.actions,"扫码 / 查看密钥",self.toggle,True)
+        self.install=button(self.actions,"安装手机端",self.download)
+        if not APK.is_file():
+            self.install.pack_forget()
+        self.drop=button(self.actions,"断开设备",desk.disconnect,danger=True)
+        phone=self.pages['phone']
+        label(phone,"在手机上打开小窗，选择「共享手机」并确认共享范围。",color=DIM)
+        self.mobile_status=label(phone,"",12,GREEN,True)
+        actions=row(phone,16)
+        self.view_phone=button(actions,"打开手机屏幕",self.mobile.open,True)
+        self.end_phone=button(actions,"断开手机共享",self.mobile.close,danger=True)
+        label(phone,"需要远程操作时，在手机上允许操作，再到预览窗口开启控制。手机锁屏会结束共享。",color=DIM)
+        ai=self.pages['codex']
+        label(ai,"在已授权项目中查看进度，继续手机上的对话。",color=DIM)
+        self.ai_status=label(ai,"",11,GREEN,True)
+        actions=row(ai,16)
+        button(actions,"实时对话",self.monitor.open,True)
+        self.ai_button=button(actions,"Codex 项目",self.manage_ai)
+        self.ai_stop=button(actions,"停止任务",desk.ai.cancel,danger=True)
+        label(ai,"项目可设为只读或允许修改。启用对话后，配对设备可查看历史消息。",color=DIM)
+        settings=self.pages['settings']
+        label(settings,"软件更新",11,FG,True)
+        self.update_button=button(row(settings,6),"检查更新",self.update_click)
+        label(settings,"设备与项目权限",11,FG,True)
+        label(settings,"重置密钥会断开当前设备，并清除当前连接方式的配对与项目授权。",color=DIM)
+        actions=row(settings,6)
+        self.reset=button(actions,"重置密钥",self.rotate,danger=True)
+        self.revoke=button(actions,"撤销全部授权",self.revoke_ai,danger=True)
+        label(settings,"退出后无法远程访问这台电脑。需要保持连接时请选择后台运行。",color=DIM)
+        button(row(settings,6),"停止服务并退出",self.stop,danger=True)
+        tk.Frame(body,bg="#d4dfdc",height=1).pack(fill="x",pady=6)
+        self.hint=label(body,"",9,DIM)
         self.refresh_tray_state()
-        label(outer, "仅共享主屏幕。睡眠、锁屏或系统安全提示期间无法操作。", 9, DIM)
         root.update_idletasks()
         self.hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
         root.bind("<Unmap>", lambda e: self.hide() if e.widget is root else None)
         root.bind("<Escape>", lambda e: self.hide())
+        self.navigate("connect")
+
+    def navigate(self, key):
         self.hide()
+        self.reset_deadline=0
+        self.reset.configure(text="重置密钥")
+        for name,frame in self.pages.items():
+            frame.pack_forget()
+            nav,icon,btn=self.nav[name]
+            bg="#255451" if name==key else "#103437"
+            nav.config(bg=bg)
+            for w in (icon,btn):
+                w.config(bg=bg,fg="#a2f1d4" if name==key else "#deebe8")
+        self.pages[key].pack(fill="both",expand=True)
 
     def choose_link(self):
         def change(route):
@@ -244,7 +328,7 @@ class Panel:
             reload_button.config(state="disabled")
             win.loading = asyncio.create_task(fetch())
 
-        reload_button = tk.Button(top, text="刷新列表", command=reload, bg="#2b4054", fg=FG, relief="flat")
+        reload_button = tk.Button(top, text="刷新列表", command=reload, bg="#e4ece9", fg=FG, relief="flat")
         reload_button.pack(side="right")
         available.bind("<<ListboxSelect>>", selection)
         query.trace_add("write", filter_rows)
@@ -288,7 +372,7 @@ class Panel:
                 messagebox.showerror("无法更新项目", str(error), parent=win)
 
         def action(text, command, primary=False):
-            b = tk.Button(row, text=text, command=command, bg=GREEN if primary else "#2b4054",
+            b = tk.Button(row, text=text, command=command, bg=GREEN if primary else "#e4ece9",
                           fg=BG if primary else FG, font=(FONT, 10), relief="flat", padx=12, pady=6)
             b.pack(side="left", padx=(0, 7))
             return b
@@ -336,9 +420,10 @@ class Panel:
         result = self.update_results.get()
         if result and getattr(sys,"frozen",False):
             self.pending = result
+            self.nav["settings"][2].configure(text="设置  • 更新")
             text = "重启更新 "+result[0]
             if self.tray and self.background:
-                self.tray.update(self.tray.status,self.tray.connected,"新版已下载并校验，打开小窗即可重启更新。")
+                self.tray.update(self.tray.status,self.tray.connected,"新版已下载并校验，打开小窗的设置即可重启更新。")
         else:
             self.next_check = time.monotonic()+21600
             text = "检查失败，重试" if result is False else "发现新版" if result else "已是最新版"
@@ -445,6 +530,7 @@ class Panel:
         self.install.config(text="安装手机端")
         self.desk.access.hide()
         self.area.pack_forget()
+        self.summary.pack(fill="x",before=self.actions)
         self.show.config(text="扫码 / 查看密钥")
         self.key.config(state="normal")
         self.key.delete(0, "end")
@@ -486,9 +572,17 @@ class Panel:
         self.display_qr(link)
 
     def display_qr(self, link):
-        img = qrcode.make(link, box_size=5, border=4).get_image()
+        # Leave room for the key and actions even with a long URL or certificate pin.
+        code = qrcode.QRCode(border=4)
+        code.add_data(link)
+        code.make(fit=True)
+        scale = self.root.winfo_fpixels("1i") / 96
+        limit = round(228 * scale) // (code.modules_count + 2 * code.border)
+        code.box_size = max(2, min(5, round(4 * scale), limit))
+        img = code.make_image().get_image()
         self.picture = ImageTk.PhotoImage(img)
         self.qr.configure(image=self.picture)
+        self.summary.pack_forget()
         self.area.pack(fill="x", before=self.actions)
         self.root.update_idletasks()
         if self.root.winfo_y()+self.root.winfo_reqheight() > self.root.winfo_screenheight()-80:
@@ -509,7 +603,7 @@ class Panel:
         for b in (self.view_phone, self.end_phone):
             b.config(state="normal" if shared else "disabled")
         self.mobile_status.config(text=("手机已连接  ·  " + ("允许操作" if d.phone_gestures else "仅查看"))
-                                  if shared else "在手机 App 点「共享手机」，同意后将自动打开手机窗口。")
+                                  if shared else "等待手机共享")
         now = time.monotonic()
         if self.picture and not self.installing:
             if not d.access.showing or d.viewer or now >= d.access.expiry:
@@ -538,7 +632,7 @@ class Panel:
             self.reset_deadline = 0
             self.reset.config(text="重置密钥")
             message = ("Codex 任务页" if d.ai_open else "远程控制中" if d.control else "正在查看") + "  " + d.peer if live else "服务已开启  ·  等待连接"
-            self.status.config(text="●  " + message, fg="#ffbe91" if live else GREEN)
+            self.status.config(text="●  " + message, fg="#92400e" if live else GREEN)
         self.root.update()
 
 

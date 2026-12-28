@@ -2,7 +2,7 @@
 import asyncio
 import tkinter as tk
 
-BG, CARD, FG, MINT = "#0e1721", "#192735", "#eef6fb", "#68dfc4"
+BG, CARD, FG, MINT = "#f7f9f7", "#ffffff", "#152f31", "#006d62"
 FONT = ("Microsoft YaHei UI", 10)
 
 
@@ -36,7 +36,7 @@ class LivePanel:
 
         def button(parent, label, fn):
             b = tk.Button(parent,text=label,command=fn,padx=10,pady=6,font=FONT,
-                          bg="#2b4054",fg=FG,relief="flat",cursor="hand2")
+                          bg="#e4ece9",fg=FG,relief="flat",cursor="hand2")
             b.pack(side="left",padx=(0,6))
             return b
 
@@ -48,7 +48,7 @@ class LivePanel:
         self.log = tk.Text(w,bg=CARD,fg=FG,wrap="word",width=50,height=8,state="disabled",
                            relief="flat",padx=12,pady=12,font=FONT)
         self.log.pack(fill="both",expand=True)
-        self.hint = tk.Label(w,bg=BG,fg="#aec4d4",font=FONT,anchor="w",wraplength=530)
+        self.hint = tk.Label(w,bg=BG,fg="#506466",font=FONT,anchor="w",wraplength=530)
         self.hint.pack(fill="x",pady=7)
         self.entry = tk.Text(w,bg=CARD,fg=FG,insertbackground=FG,font=FONT,relief="flat",
                              height=3,width=50,padx=8,pady=6,wrap="word")

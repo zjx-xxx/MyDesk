@@ -10,7 +10,7 @@ from PIL import Image, ImageTk
 class PhoneWindow:
     def __init__(self, root, desk):
         self.desk = desk
-        self.win = tk.Toplevel(root, bg="#162533")
+        self.win = tk.Toplevel(root, bg="#103437")
         self.win.title("小窗  ·  手机屏幕")
         self.win.geometry(f"520x{min(900, root.winfo_screenheight()-120)}")
         self.win.minsize(420, 380)
@@ -19,12 +19,12 @@ class PhoneWindow:
         self.contact = self.photo = self.last = self.rect = None
         self.enabled = False
         self.win.withdraw()
-        row = tk.Frame(self.win, bg="#162533")
+        row = tk.Frame(self.win, bg="#103437")
         row.pack(fill="x", padx=8, pady=7)
 
         def button(title, action):
             b = tk.Button(row, text=title, command=action, font=("Microsoft YaHei UI",10),
-                          fg="#eff6ff", bg="#2b4154", activebackground="#65e4c1",
+                          fg="#eff6ff", bg="#21494a", activebackground="#a2f1d4",
                           borderwidth=0, padx=9, pady=6, cursor="hand2")
             b.pack(side="left", padx=2)
             return b
@@ -34,9 +34,9 @@ class PhoneWindow:
                         for name, key in [("返回", "back"), ("主页", "home"), ("最近", "recent")]]
         button("旋转", self.rotate)
         button("断开", self.close)
-        self.status = tk.Label(self.win, bg="#162533", fg="#a6bccb", font=("Microsoft YaHei UI", 10))
+        self.status = tk.Label(self.win, bg="#103437", fg="#c5ded8", font=("Microsoft YaHei UI", 10))
         self.status.pack(side="bottom", pady=6)
-        self.canvas = tk.Canvas(self.win, bg="#070e15", highlightthickness=0)
+        self.canvas = tk.Canvas(self.win, bg="#0b191c", highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
         self.item = self.canvas.create_image(0, 0)
         self.canvas.bind("<ButtonPress-1>", self.begin)
@@ -72,7 +72,7 @@ class PhoneWindow:
             self.enabled = False
         self.toggle.config(state="normal" if allowed else "disabled",
                            text="停止控制" if self.enabled else "开启控制",
-                           bg="#65e4c1" if allowed else "#2b4154",
+                           bg="#a2f1d4" if allowed else "#21494a",
                            fg="#082c28" if allowed else "#ffffff")
         for button in self.actions:
             button.config(state="normal" if self.enabled else "disabled")

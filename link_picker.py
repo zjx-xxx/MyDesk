@@ -4,7 +4,7 @@ import webbrowser
 import private_link
 
 DOWNLOAD = "https://pgy.oray.com/download/"
-BG, CARD, MINT, FG = "#0e1721", "#192735", "#68dfc4", "#eef6fb"
+BG, CARD, MINT, FG = "#f7f9f7", "#ffffff", "#006d62", "#152f31"
 
 
 def choose(root, apply, reason=""):
@@ -58,13 +58,13 @@ def choose(root, apply, reason=""):
     choices.bind("<<ListboxSelect>>",lambda _:go.config(state="normal" if choices.curselection() else "disabled"))
     button(row,"刷新",refresh)
     button(row,"下载蒲公英",lambda:webbrowser.open(DOWNLOAD))
-    label("只在选中地址开放加密连接（TCP 9444）。用安卓小窗扫码配对。两种方式分别管理密钥和 Codex 项目。", "#afc0cd")
+    label("只在选中地址开放加密连接（TCP 9444）。用安卓小窗扫码配对。两种方式分别管理密钥和 Codex 项目。", "#506466")
     label("Tailscale",MINT,13)
     row=tk.Frame(w,bg=BG)
     row.pack(fill="x",pady=4)
     button(row,"使用 Tailscale",lambda:use(None))
     button(row,"取消",w.destroy)
-    info=label("", "#ffbe91")
+    info=label("", "#93401e")
     refresh()
     if reason:
         info.config(text=reason[:220])
